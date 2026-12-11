@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define RP_VERSION "1.2"
+#define RP_VERSION "1.2.1"
 #define MAXP 4096
 
 /* ---------- utils (media.c) ---------- */

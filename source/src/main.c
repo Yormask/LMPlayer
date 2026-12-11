@@ -558,6 +558,13 @@ static void draw_thumb(int x, int top, int track_h, int first, int visible, int 
     int span = track_h - 18; int y = top + (total > visible ? (int)((double)first / (total - visible) * span) : 0);
     blit(SK.pl, act ? 61 : 52, 53, 8, 18, cv, x, y);
 }
+/* the little display next to the mini transport buttons (bottom right of the playlist and library): song time */
+static void mini_time(int px, int py) {
+    bool ld = audio_loaded(); double d = audio_len(), t = drag == W_POS ? dragpos / 219.0 * d : audio_pos(); bool neg = ld && ST.remain && d > 0;
+    int v = ld ? (int)(neg ? d - t : t) : 0; char b[16]; snprintf(b, sizeof b, "%s%d:%02d", neg ? "-" : "", v / 60, v % 60);
+    int w = skin_text_w(b); if (w > 26) w = 26;
+    skin_text(cv, px + 65 + (28 - w) / 2, py + 23, b, 26);
+}
 static void draw_pl(int y0) {
     draw_frame(0, y0, MW, PH, NULL);
     blit(SK.pl, P(B_PLX) ? 52 : 167, P(B_PLX) ? 42 : 3, 9, 9, cv, MW - 11, y0 + 3);
@@ -568,6 +575,7 @@ static void draw_pl(int y0) {
     int cd = qcur >= 0 && qcur < Q.n ? Q.v[qcur].dur_ms / 1000 : 0; char b[64];
     if (tot >= 3600) snprintf(b, sizeof b, "%d:%02d/%d:%02d:%02d", cd / 60, cd % 60, tot / 3600, tot / 60 % 60, tot % 60); else snprintf(b, sizeof b, "%d:%02d/%d:%02d", cd / 60, cd % 60, tot / 60, tot % 60);
     skin_text(cv, MW - 150 + 7, y0 + PH - 38 + 10, b, 90);
+    mini_time(MW - 150, y0 + PH - 38);
 }
 /* library geometry, relative to its left edge */
 #define LSX 14
@@ -600,6 +608,7 @@ static void draw_lib(void) {
     char b[64];
     if (lib_scanning) snprintf(b, sizeof b, "scanning %d", lib_scan_count); else snprintf(b, sizeof b, "%d songs", VN);
     skin_text(cv, x0 + LW - 150 + 7, libh - 38 + 10, b, 90);
+    mini_time(x0 + LW - 150, libh - 38);
 }
 static void T(SDL_Surface *ws, int x, int y, int h, const char *s, Uint32 c, int maxw) {
     int px = fpx(); ttf_draw(ws, x * S, y * S + (h * S - px) / 2 - S / 2, s, c, px, maxw > 0 ? maxw * S : 0);
@@ -729,6 +738,7 @@ static int hot_at(int x, int y, int *arg) {
         int by = yy - (PH - 38);
         if (by >= 8 && by < 26) { if (x >= 14 && x < 36) return B_PADD; if (x >= 43 && x < 65) return B_PREM; if (x >= 72 && x < 94) return B_PSEL; if (x >= 101 && x < 123) return B_PMISC; if (x >= 231 && x < 253) return B_PLIST; }
         if (by >= 22 && by < 32 && x >= 127 && x < 180) { *arg = (x - 127) / 9; return B_PMINI; }
+        if (by >= 21 && by < 31 && x >= MW - 150 + 65 && x < MW - 150 + 93) return W_TIME;
         return W_NONE;
     }
     if (showlib && x >= MW) {
@@ -740,6 +750,7 @@ static int hot_at(int x, int y, int *arg) {
         if (y >= LROW0 && y < LROW0 + lib_rows() * RH && lx >= LTX && lx < LTX + LTW) { *arg = (y - LROW0) / RH + vscroll; return W_LROWS; }
         if (lx >= LW - 20 && y >= 20 && y < libh - 38) return W_LSCROLL;
         int by = y - (libh - 38);
+        if (by >= 21 && by < 31 && lx >= LW - 150 + 65 && lx < LW - 150 + 93) return W_TIME;
         if (by >= 8 && by < 26) { if (lx >= 14 && lx < 36) return B_LADD; if (lx >= 43 && lx < 65) return B_LREM; if (lx >= 72 && lx < 94) return B_LSEL; if (lx >= 101 && lx < 123) return B_LMISC; if (lx >= LW - 44 && lx < LW - 22) return B_LLIST; }
     }
     return W_NONE;

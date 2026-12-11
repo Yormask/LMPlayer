@@ -1,4 +1,4 @@
-# LMPlayer 1.2 (Linux)
+# LMPlayer 1.2.1 (Linux)
 
 A tiny skinnable music player in the style of the 2000s desktop jukeboxes. It's one
 11 MB program (all 38 skins are inside it) that uses about 15–30 MB of RAM: no browser, no Electron.
@@ -125,6 +125,11 @@ See `source/Makefile` (needs a C compiler and SDL2 development files):
 The built-in skins are in `source/skins.pack`. `source/tools/` has the scripts that draw them
 (Python 3 with Pillow and cairocffi): `gen_hd.py` writes each skin's pixel-art and high-resolution sheets,
 `mkpack.py` bundles them.
+
+## What's new in 1.2.1
+
+* The small display next to the mini play buttons (bottom right of the Playlist and Music Library windows) was always
+  empty and showed up as a blank bar. It now shows the song's time; click it to switch between elapsed and remaining.
 
 ## What's new in 1.2
 
