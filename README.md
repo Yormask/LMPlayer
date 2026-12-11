@@ -1,4 +1,4 @@
-# LMPlayer 1.2.1 (Linux)
+# LMPlayer 1.2.3 (Linux)
 
 A tiny skinnable music player in the style of the 2000s desktop jukeboxes. It's one
 11 MB program (all 38 skins are inside it) that uses about 15–30 MB of RAM: no browser, no Electron.
@@ -49,8 +49,12 @@ Sound goes through PulseAudio or PipeWire, or ALSA if neither is running.
 
 * Press **T** (Shift+T backwards), or click the **O** on the little strip at the left of the main window
   (or right-click any title bar) for the skin menu.
-* Add more: drop any classic `.wsz` skin file onto the player. Thousands of them are archived at
-  <https://skins.webamp.org/>. Your own skins are kept in `~/.local/share/lmplayer/skins/`.
+* Add more classic `.wsz` skins (thousands are archived at <https://skins.webamp.org/>):
+  * double-click the downloaded `.wsz` file (after `sh install.sh`), or drag it onto the player window, or
+  * open the skin menu: skins in your Downloads folder (and its subfolders) or on the Desktop are listed under
+    **Downloaded, click to use**. **+ Add a skin file…** picks one from anywhere else.
+  Installed skins are listed first in the menu, under **Your skins**, and kept in `~/.local/share/lmplayer/skins/`
+  (files copied there show up the next time you open the menu).
 
 ### Pixel or smooth look
 
@@ -125,6 +129,21 @@ See `source/Makefile` (needs a C compiler and SDL2 development files):
 The built-in skins are in `source/skins.pack`. `source/tools/` has the scripts that draw them
 (Python 3 with Pillow and cairocffi): `gen_hd.py` writes each skin's pixel-art and high-resolution sheets,
 `mkpack.py` bundles them.
+
+## What's new in 1.2.3
+
+* Double-clicking a `.wsz` skin installs it and switches to it, also while LMPlayer is already open.
+* Only one LMPlayer runs at a time: starting it again brings the open one to the front, and a newer version
+  replaces an older one that is still open.
+* The skin menu shows the version number at the top, and also finds skins in Downloads subfolders, on the
+  Desktop, and skins saved as `.zip`.
+
+## What's new in 1.2.2
+
+* Downloaded skins are easy to find: the skin menu lists `.wsz` files in your Downloads folder (click to install),
+  has **+ Add a skin file…**, shows your own skins first, rescans the skins folder each time it opens, and has a
+  scrollbar when it's longer than the window.
+* Menus and messages stay readable with skins whose own colours are low-contrast.
 
 ## What's new in 1.2.1
 

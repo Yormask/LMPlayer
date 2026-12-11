@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define RP_VERSION "1.2.1"
+#define RP_VERSION "1.2.3"
 #define MAXP 4096
 
 /* ---------- utils (media.c) ---------- */
@@ -112,6 +112,7 @@ const char *skin_builtin_group(int i);
 bool skin_load_builtin(const char *name);
 bool skin_load_default(void);
 bool skin_load_file(const char *path);
+bool skin_file_is_skin(const char *path); /* a zip with a main sheet in it */
 void fill_px(SDL_Surface *dst, int x, int y, int w, int h, Uint32 c);
 void skin_text(SDL_Surface *dst, int x, int y, const char *utf8, int maxw);
 int skin_text_w(const char *utf8);
@@ -134,3 +135,4 @@ void mkeys_poll(bool from_wake);
 void mkeys_update(void);
 void mkeys_shutdown(void);
 const char *mkeys_status(void);
+int mkeys_other_instance(char **paths, int n); /* 1: handed the files to the LMPlayer already open; 2: closed an older open copy; 0: none open */

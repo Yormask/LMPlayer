@@ -70,8 +70,43 @@ static int cmp_cstr(const void *a, const void *b) { return strcasecmp(base_name(
 static int NBUILTIN;
 #define BPRE "builtin:"
 static bool is_builtin(const char *p) { return !strncmp(p, BPRE, 8); }
+static char **DLS; static int NDL; /* .wsz files sitting in the Downloads folder, not installed yet */
+/* a user folder by its XDG name, so translated folders such as "Изтегляния" work */
+static void xdg_dir(const char *key, const char *fallback, char *o, int n) {
+    const char *h = getenv("HOME"); if (!h) h = "";
+    const char *xc = getenv("XDG_CONFIG_HOME"); char p[MAXP]; size_t kl = strlen(key);
+    if (xc && *xc) snprintf(p, sizeof p, "%s/user-dirs.dirs", xc); else snprintf(p, sizeof p, "%s/.config/user-dirs.dirs", h);
+    snprintf(o, n, "%s/%s", h, fallback);
+    FILE *f = fopen(p, "r"); if (!f) return; char l[MAXP + 64];
+    while (fgets(l, sizeof l, f)) {
+        if (strncmp(l, key, kl) || l[kl] != '=') continue;
+        char *v = l + kl + 1; v[strcspn(v, "\r\n")] = 0; if (*v == '"') { v++; char *e = strrchr(v, '"'); if (e) *e = 0; }
+        if (!strncmp(v, "$HOME", 5)) snprintf(o, n, "%s%s", h, v + 5); else if (*v == '/') snprintf(o, n, "%s", v);
+        break;
+    }
+    fclose(f);
+}
+static void downloads_dir(char *o, int n) { xdg_dir("XDG_DOWNLOAD_DIR", "Downloads", o, n); }
+static bool is_skin_name(const char *name) { const char *x = strrchr(name, '.'); return x && (!strcasecmp(x, ".wsz") || !strcasecmp(x, ".zip")); }
+/* downloaded skins: .wsz files, and .zip files that turn out to be skins, in Downloads (and its subfolders) and on the Desktop */
+static void find_downloaded(const char *dir, int depth) {
+    DIR *dd = opendir(dir); if (!dd) return; struct dirent *e;
+    while ((e = readdir(dd)) && NDL < 60) {
+        if (e->d_name[0] == '.') continue;
+        char p[MAXP]; snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        if (depth > 0 && is_dir(p)) { find_downloaded(p, depth - 1); continue; }
+        if (!is_skin_name(e->d_name)) continue;
+        bool seen = false;
+        for (int i = NBUILTIN; i < NSK; i++) if (!strcasecmp(base_name(SKN[i]), e->d_name)) seen = true;
+        for (int i = 0; i < NDL; i++) if (!strcasecmp(base_name(DLS[i]), e->d_name)) seen = true;
+        if (seen || !skin_file_is_skin(p)) continue;
+        DLS = xrealloc(DLS, (NDL + 1) * sizeof(char *)); DLS[NDL++] = xstrdup(p);
+    }
+    closedir(dd);
+}
 static void skins_scan(void) {
     for (int i = 0; i < NSK; i++) free(SKN[i]); free(SKN); SKN = NULL; NSK = 0;
+    for (int i = 0; i < NDL; i++) free(DLS[i]); free(DLS); DLS = NULL; NDL = 0;
     NBUILTIN = skin_builtin_count();
     for (int i = 0; i < NBUILTIN; i++) { char b[128]; snprintf(b, sizeof b, BPRE "%s", skin_builtin_name(i)); SKN = xrealloc(SKN, (NSK + 1) * sizeof(char *)); SKN[NSK++] = xstrdup(b); }
     char dirs[3][MAXP]; snprintf(dirs[0], MAXP, "%s/skins", exe_dir()); snprintf(dirs[1], MAXP, "%s/../share/lmplayer/skins", exe_dir()); snprintf(dirs[2], MAXP, "%s/skins", data_dir());
@@ -88,9 +123,12 @@ static void skins_scan(void) {
         closedir(dd); (void)t;
     }
     if (NSK > NBUILTIN) qsort(SKN + NBUILTIN, NSK - NBUILTIN, sizeof(char *), cmp_cstr);
+    char dl[MAXP], dt[MAXP]; downloads_dir(dl, sizeof dl); xdg_dir("XDG_DESKTOP_DIR", "Desktop", dt, sizeof dt);
+    find_downloaded(dl, 2); if (strcmp(dt, dl)) find_downloaded(dt, 0);
+    if (NDL > 1) qsort(DLS, NDL, sizeof(char *), cmp_cstr);
 }
 static void skin_name(const char *p, char *o, int n) { if (is_builtin(p)) { snprintf(o, n, "%s", p + 8); return; } snprintf(o, n, "%s", base_name(p)); char *e = strrchr(o, '.'); if (e) *e = 0; }
-static void apply_skin(const char *path_in) {
+static bool apply_skin(const char *path_in) {
     char path[MAXP]; snprintf(path, sizeof path, "%s", path_in && *path_in ? path_in : BPRE "Retro Classic");
     if (!is_builtin(path)) { /* 1.0 installed the built-in skins as files: use the embedded copy */
         char n[256]; skin_name(path, n, sizeof n);
@@ -100,6 +138,20 @@ static void apply_skin(const char *path_in) {
     if (!ok) { skin_load_default(); snprintf(ST.skin, sizeof ST.skin, BPRE "Retro Classic"); toast("Couldn't read that skin, using Retro Classic"); }
     else snprintf(ST.skin, sizeof ST.skin, "%s", path);
     marq_w = -1; dirty = true;
+    return ok;
+}
+/* copies a .wsz into the skins folder and switches to it */
+static void install_skin(const char *src) {
+    char dst[MAXP]; snprintf(dst, sizeof dst, "%s/skins/%s", data_dir(), base_name(src));
+    if (strcmp(src, dst)) {
+        FILE *a = fopen(src, "rb"), *b = a ? fopen(dst, "wb") : NULL; bool ok = a && b;
+        if (ok) { char buf[65536]; size_t r; while ((r = fread(buf, 1, sizeof buf, a)) > 0) if (fwrite(buf, 1, r, b) != r) ok = false; }
+        if (a) fclose(a); if (b && fclose(b)) ok = false;
+        if (!ok) { toast("Couldn't copy %s into the skins folder", base_name(src)); return; }
+    }
+    if (!apply_skin(dst)) { if (strcmp(src, dst)) remove(dst); skins_scan(); toast("%s isn't a skin LMPlayer can read", base_name(src)); return; }
+    skins_scan(); settings_save();
+    char nm[256]; skin_name(ST.skin, nm, sizeof nm); toast("Skin installed: %s (it's under Your skins in the skin menu)", nm);
 }
 static void cycle_skin(int d) {
     if (!NSK) return; int i = 0;
@@ -315,7 +367,12 @@ static void move_in_playlist(int target_pi) {
 static int dlg_fn(void *arg) {
     int kind = (int)(intptr_t)arg; const char *home = getenv("HOME"); char cmd[1200]; char *out = NULL; size_t cap = 0, len = 0;
     bool zen = system("command -v zenity >/dev/null 2>&1") == 0, kd = !zen && system("command -v kdialog >/dev/null 2>&1") == 0;
-    if (kind == 1) {
+    char dl[MAXP], q[MAXP * 2]; int k = 0; downloads_dir(dl, sizeof dl);
+    for (const char *c = dl; *c && k < (int)sizeof q - 6; c++) { if (*c == '\'') { memcpy(q + k, "'\\''", 4); k += 4; } else q[k++] = *c; } q[k] = 0;
+    if (kind == 3) {
+        if (zen) snprintf(cmd, sizeof cmd, "zenity --file-selection --multiple --separator='\n' --title='Add a skin' --filename='%s/' --file-filter='Skins (.wsz) | *.wsz *.WSZ *.zip *.ZIP' 2>/dev/null", q);
+        else if (kd) snprintf(cmd, sizeof cmd, "kdialog --title 'Add a skin' --multiple --separate-output --getopenfilename '%s' 'Skins (*.wsz *.WSZ *.zip)' 2>/dev/null", q);
+    } else if (kind == 1) {
         if (zen) snprintf(cmd, sizeof cmd, "zenity --file-selection --directory --title='Choose your music folder' --filename='%s/' 2>/dev/null", home ? home : "/");
         else if (kd) snprintf(cmd, sizeof cmd, "kdialog --title 'Choose your music folder' --getexistingdirectory '%s' 2>/dev/null", home ? home : "/");
     } else {
@@ -349,7 +406,7 @@ static int fpx(void) { return (int)(9.5 * S + .5); }
 static void menu_show(int x, int y) {
     MN.on = true; MN.hover = -1; MN.top = 0; MN.ih = fpx() + 8; int w = 0;
     for (int i = 0; i < MN.n; i++) { int tw = ttf_width(MN.lab[i], fpx()); if (tw > w) w = tw; }
-    MN.w = w + 28; int h = MN.n * MN.ih + 8, WW = W1 * S, HH = H1 * S;
+    MN.w = w + 36; int h = MN.n * MN.ih + 8, WW = W1 * S, HH = H1 * S;
     if (h > HH - 8) h = HH - 8;
     MN.x = CLAMP(x, 4, WW - MN.w - 4); MN.y = y + h > HH - 4 ? HH - 4 - h : y; if (MN.y < 4) MN.y = 4; dirty = true;
 }
@@ -380,6 +437,8 @@ static void menu_activate(int idx) {
     case M_SKINS:
         if (id == 9000) { char p[MAXP]; snprintf(p, sizeof p, "%s/skins", data_dir()); run_detached("xdg-open", p); toast("Put .wsz skins in this folder, or drop them on the player"); }
         else if (id == 9001) run_detached("xdg-open", "https://skins.webamp.org/");
+        else if (id == 9004) open_dialog(3);
+        else if (id >= 5000 && id < 5000 + NDL) { char src[MAXP]; snprintf(src, sizeof src, "%s", DLS[id - 5000]); install_skin(src); }
         else if (id == 9002 || id == 9003) { ST.look = id == 9002; set_look(); settings_save(); toast(ST.look ? "Smooth look" : "Pixel look"); }
         else if (id >= 0 && id < NSK) { apply_skin(SKN[id]); settings_save(); }
         break;
@@ -444,6 +503,17 @@ static void update_vis(void) {
 
 /* ---------- drawing ---------- */
 static bool P(int id) { return pressed == id; }
+/* menus and messages must stay readable whatever colours a downloaded skin picked */
+static double lum(Uint32 c) {
+    double v[3] = {(c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0};
+    for (int i = 0; i < 3; i++) v[i] = v[i] <= .03928 ? v[i] / 12.92 : pow((v[i] + .055) / 1.055, 2.4);
+    return .2126 * v[0] + .7152 * v[1] + .0722 * v[2];
+}
+static Uint32 readable(Uint32 fg, Uint32 bg) {
+    double a = lum(fg), b = lum(bg), r = (a > b ? a + .05 : b + .05) / (a > b ? b + .05 : a + .05);
+    if (r >= 4.5) return fg;
+    return lum(bg) > .18 ? 0xFF000000 : 0xFFFFFFFF;
+}
 static Uint32 dim(Uint32 c, Uint32 bg) { return 0xFF000000 | (((c >> 16 & 255) + (bg >> 16 & 255)) / 2) << 16 | (((c >> 8 & 255) + (bg >> 8 & 255)) / 2) << 8 | ((c & 255) + (bg & 255)) / 2; }
 static Uint32 lerpc(Uint32 a, Uint32 b, float t) {
     int r = (int)((a >> 16 & 255) + ((int)(b >> 16 & 255) - (int)(a >> 16 & 255)) * t), g = (int)((a >> 8 & 255) + ((int)(b >> 8 & 255) - (int)(a >> 8 & 255)) * t), bb = (int)((a & 255) + ((int)(b & 255) - (int)(a & 255)) * t);
@@ -686,14 +756,19 @@ static void overlay(SDL_Surface *ws) {
         for (int i = 0; i < n; i++) {
             int k = MN.top + i, y = MN.y + 4 + i * MN.ih;
             if (k == MN.hover && MN.id[k] >= 0) fill_px(ws, MN.x + 2, y, MN.w - 4, MN.ih, SK.pl_sel);
-            Uint32 c = MN.id[k] < 0 ? dim(SK.pl_normal, SK.pl_bg) : k == MN.hover ? SK.pl_current : SK.pl_normal;
-            ttf_draw(ws, MN.x + 12, y + 4, MN.lab[k], c, fpx(), MN.w - 20);
+            Uint32 N = readable(SK.pl_normal, SK.pl_bg), c = MN.id[k] < 0 ? dim(N, SK.pl_bg) : k == MN.hover ? readable(SK.pl_current, SK.pl_sel) : N;
+            ttf_draw(ws, MN.x + 12, y + 4, MN.lab[k], c, fpx(), MN.w - 28);
+        }
+        if (MN.n > vis) { /* scrollbar: there is more above or below */
+            int tx = MN.x + MN.w - 7, th = h - 8, bh = th * vis / MN.n; if (bh < 12) bh = 12;
+            int by = MN.y + 4 + (th - bh) * MN.top / (MN.n - vis);
+            fill_px(ws, tx, MN.y + 4, 4, th, dim(SK.pl_normal, SK.pl_bg)); fill_px(ws, tx, by, 4, bh, SK.pl_current);
         }
     }
     if (SDL_GetTicks() < toast_until) {
         int px = fpx(), w = ttf_width(toast_msg, px) + 24; if (w > W1 * S - 16) w = W1 * S - 16;
         int x = (W1 * S - w) / 2, y = H1 * S - px - 28;
-        fill_px(ws, x - 1, y - 1, w + 2, px + 18, SK.pl_normal); fill_px(ws, x, y, w, px + 16, SK.pl_bg); ttf_draw(ws, x + 12, y + 8, toast_msg, SK.pl_current, px, w - 24);
+        fill_px(ws, x - 1, y - 1, w + 2, px + 18, SK.pl_normal); fill_px(ws, x, y, w, px + 16, SK.pl_bg); ttf_draw(ws, x + 12, y + 8, toast_msg, readable(SK.pl_current, SK.pl_bg), px, w - 24);
     }
 }
 static void render(void) {
@@ -780,14 +855,21 @@ static void sel_click_l(int i, SDL_Keymod m) {
 }
 static int focus_list; /* 1 queue, 2 library */
 static void open_skin_menu(void) {
-    menu_new(M_SKINS); char n[256], b[300];
+    skins_scan(); /* pick up skins copied in while the player is running */
+    menu_new(M_SKINS); char n[256], b[300]; int checked = -1;
+    menu_add("LMPlayer " RP_VERSION " skins", -1);
     menu_add(ST.look ? "✓ Smooth look" : "   Smooth look", 9002); menu_add(ST.look ? "   Pixel look" : "✓ Pixel look", 9003);
-    for (int i = 0; i < NSK && i < 120; i++) {
-        if (i < NBUILTIN && (i == 0 || strcmp(skin_builtin_group(i), skin_builtin_group(i - 1)))) { const char *g = skin_builtin_group(i); menu_add(*g ? g : "Built-in skins", -1); }
-        if (i == NBUILTIN) menu_add("Your skins", -1);
-        skin_name(SKN[i], n, sizeof n); snprintf(b, sizeof b, "%s%s", !strcmp(SKN[i], ST.skin) ? "✓ " : "   ", n); menu_add(b, i);
+    menu_add("+ Add a skin file…", 9004);
+    #define SKIN_ITEM(i) do { skin_name(SKN[i], n, sizeof n); bool on = !strcmp(SKN[i], ST.skin); if (on) checked = MN.n; snprintf(b, sizeof b, "%s%s", on ? "✓ " : "   ", n); menu_add(b, i); } while (0)
+    if (NSK > NBUILTIN) { menu_add("Your skins", -1); for (int i = NBUILTIN; i < NSK && MN.n < 100; i++) SKIN_ITEM(i); }
+    if (NDL) { menu_add("Downloaded, click to use", -1); for (int i = 0; i < NDL && MN.n < 100; i++) { skin_name(DLS[i], n, sizeof n); snprintf(b, sizeof b, "   %s", n); menu_add(b, 5000 + i); } }
+    for (int i = 0; i < NBUILTIN && MN.n < 124; i++) {
+        if (i == 0 || strcmp(skin_builtin_group(i), skin_builtin_group(i - 1))) { const char *g = skin_builtin_group(i); menu_add(*g ? g : "Built-in skins", -1); }
+        SKIN_ITEM(i);
     }
+    #undef SKIN_ITEM
     menu_add("Open my skins folder", 9000); menu_add("Get more classic skins online", 9001); menu_show(mx, my);
+    int vis = menu_vis_items(); if (checked >= vis) MN.top = CLAMP(checked - vis / 2, 0, MN.n - vis);
 }
 static void toggle(int *v) { *v = !*v; layout(); settings_save(); }
 static void button_action(int id, int arg) {
@@ -848,15 +930,10 @@ static void finish_edit(bool ok) {
     dirty = true;
 }
 static void add_drops(char **paths, int n) {
-    int first = Q.n, skins = 0; bool lib_area = showlib && mx / S >= MW;
+    int first = Q.n; bool lib_area = showlib && mx / S >= MW;
     for (int i = 0; i < n; i++) {
         const char *p = paths[i]; const char *x = strrchr(p, '.');
-        if (x && (!strcasecmp(x, ".wsz") || !strcasecmp(x, ".zip"))) {
-            char dst[MAXP]; snprintf(dst, sizeof dst, "%s/skins/%s", data_dir(), base_name(p));
-            FILE *a = fopen(p, "rb"), *b = a ? fopen(dst, "wb") : NULL; if (a && b) { char buf[65536]; size_t r; while ((r = fread(buf, 1, sizeof buf, a)) > 0) fwrite(buf, 1, r, b); }
-            if (a) fclose(a); if (b) fclose(b);
-            skins_scan(); apply_skin(dst); settings_save(); skins++; continue;
-        }
+        if (x && (!strcasecmp(x, ".wsz") || !strcasecmp(x, ".zip"))) { install_skin(p); continue; }
         if (is_dir(p)) {
             if (lib_area) { set_music_folder(p); continue; }
             TrackList t = {0}; collect_audio(p, &t, 0); for (int k = 0; k < t.n; k++) q_add_path(t.v[k].path, -1); tl_clear(&t);
@@ -864,7 +941,6 @@ static void add_drops(char **paths, int n) {
         else if (x && (!strcasecmp(x, ".m3u") || !strcasecmp(x, ".m3u8"))) { TrackList t = {0}; m3u_load(p, &t); for (int k = 0; k < t.n; k++) { meta_from_lib(&t.v[k]); tl_push(&Q, track_dup(&t.v[k])); } tl_clear(&t); }
     }
     if (Q.n > first) { toast("Added %d song%s", Q.n - first, Q.n - first > 1 ? "s" : ""); if (!audio_playing()) q_play(first); }
-    else if (skins) { char nm[256]; skin_name(ST.skin, nm, sizeof nm); toast("Skin installed: %s", nm); }
     dirty = true;
 }
 static SDL_HitTestResult hit(SDL_Window *w, const SDL_Point *p, void *d) {
@@ -994,6 +1070,7 @@ void app_media_cmd(int cmd, double a, const char *s) {
             char p[MAXP]; int k = 0; const char *u = s + 7; if (!strncmp(u, "localhost/", 10)) u += 9;
             for (; *u && k < MAXP - 1; u++) { if (*u == '%' && hexv(u[1]) >= 0 && hexv(u[2]) >= 0) { p[k++] = (char)(hexv(u[1]) * 16 + hexv(u[2])); u += 2; } else p[k++] = *u; }
             p[k] = 0; int first = Q.n; char *pp = p; add_drops(&pp, 1); if (Q.n > first) q_play(first);
+            SDL_RestoreWindow(win); SDL_RaiseWindow(win);
         }
         break;
     }
@@ -1019,7 +1096,7 @@ static bool media_key(SDL_KeyboardEvent *e) {
 static void on_key(SDL_KeyboardEvent *e) {
     int k = e->keysym.sym; SDL_Keymod m = e->keysym.mod; bool ctrl = m & KMOD_CTRL, shift = m & KMOD_SHIFT; dirty = true;
     if (media_key(e)) return;
-    if (MN.on) { if (k == SDLK_ESCAPE) MN.on = false; else if (k == SDLK_DOWN || k == SDLK_UP) { int h = MN.hover; do h = (h + (k == SDLK_DOWN ? 1 : -1) + MN.n) % MN.n; while (MN.id[h] < 0 && h != MN.hover); MN.hover = h; } else if (k == SDLK_RETURN) menu_activate(MN.hover); return; }
+    if (MN.on) { if (k == SDLK_ESCAPE) MN.on = false; else if (k == SDLK_DOWN || k == SDLK_UP) { int h = MN.hover < 0 ? (k == SDLK_DOWN ? MN.n - 1 : 0) : MN.hover, h0 = h; do h = (h + (k == SDLK_DOWN ? 1 : -1) + MN.n) % MN.n; while (MN.id[h] < 0 && h != h0); MN.hover = h; int vis = menu_vis_items(); if (h < MN.top) MN.top = h; if (h >= MN.top + vis) MN.top = h - vis + 1; } else if (k == SDLK_RETURN) menu_activate(MN.hover); return; }
     if (ED.on) { if (k == SDLK_RETURN || k == SDLK_KP_ENTER) finish_edit(true); else if (k == SDLK_ESCAPE) finish_edit(false); else if (k == SDLK_BACKSPACE && ED.fresh) { ED.buf[0] = 0; ED.fresh = false; } else if (k == SDLK_BACKSPACE) { int l = strlen(ED.buf); while (l > 0 && (ED.buf[l - 1] & 0xC0) == 0x80) l--; if (l > 0) ED.buf[l - 1] = 0; } return; }
     if (search_focus) {
         if (k == SDLK_ESCAPE) { search[0] = 0; search_focus = false; SDL_StopTextInput(); build_view(); }
@@ -1072,7 +1149,7 @@ static SDL_Surface *make_icon(void) {
 }
 static long rss_kb(void) { FILE *f = fopen("/proc/self/status", "r"); char l[256]; long v = 0; while (f && fgets(l, sizeof l, f)) if (!strncmp(l, "VmRSS:", 6)) v = atol(l + 6); if (f) fclose(f); return v; }
 int main(int argc, char **argv) {
-    const char *shot = NULL, *lookarg = NULL; bool nomk = false; int shot_frames = 30; bool want_play = false, mem = false; const char *libarg = NULL, *skinarg = NULL; int viewpl = -1;
+    const char *shot = NULL, *lookarg = NULL; bool nomk = false, newinst = false; int shot_frames = 30; bool want_play = false, mem = false; const char *libarg = NULL, *skinarg = NULL; int viewpl = -1;
     char **files = NULL; int nfiles = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
@@ -1085,10 +1162,17 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) ST.scale = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--look") && i + 1 < argc) lookarg = argv[++i];
         else if (!strcmp(argv[i], "--no-key-grab")) nomk = true;
+        else if (!strcmp(argv[i], "--new-instance")) newinst = true;
         else if (!strcmp(argv[i], "--version")) { printf("LMPlayer %s\n", RP_VERSION); return 0; }
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) { printf("Usage: lmplayer [files or folders...]\nLMPlayer %s: a tiny skinnable music player.\nKeys: Z X C V B transport, L add files, Ctrl+L music folder, T next skin, P pixel/smooth look, Ctrl+F search, M mini mode, Ctrl +/- size, F1 help.\nMedia keys (play/pause, next, previous, stop, Fn combos, headset buttons) work through MPRIS even when the window is in the background.\nOptions: --look pixel|smooth, --skin NAME, --scale 1-4, --no-key-grab (leave the media keys to the desktop), --version\n", RP_VERSION); return 0; }
         else { files = xrealloc(files, (nfiles + 1) * sizeof(char *)); files[nfiles++] = argv[i]; }
     }
+    if (!shot && !newinst) {
+        int r = mkeys_other_instance(files, nfiles);
+        if (r == 1) return 0; /* the open LMPlayer took the files and came to the front */
+    }
+    char **skinfiles = NULL; int nskinfiles = 0; /* skins passed on the command line (double-click on a .wsz) */
+    for (int i = 0; i < nfiles; i++) if (is_skin_name(files[i]) && !is_dir(files[i])) { skinfiles = xrealloc(skinfiles, (nskinfiles + 1) * sizeof(char *)); skinfiles[nskinfiles++] = files[i]; memmove(files + i, files + i + 1, (nfiles - i - 1) * sizeof(char *)); nfiles--; i--; }
     int sc = ST.scale; settings_load(); if (sc) ST.scale = sc;
     if (lookarg) ST.look = strcmp(lookarg, "pixel") != 0;
     mallopt(M_MMAP_THRESHOLD, 256 * 1024);
@@ -1120,6 +1204,7 @@ int main(int argc, char **argv) {
     else if (Q.n) q_open(CLAMP(ST.qpos, 0, Q.n - 1));
     set_marquee(); build_view();
     if (want_play && audio_loaded()) audio_play();
+    for (int i = 0; i < nskinfiles; i++) { char rp[MAXP]; install_skin(realpath(skinfiles[i], rp) ? rp : skinfiles[i]); }
     mkeys_init(ST.mediakeys && !nomk);
     Uint32 last = 0; int frames = 0;
     while (!quit) {
@@ -1142,7 +1227,7 @@ int main(int argc, char **argv) {
                     if (e.type == MK_EVENT) { if (e.user.code == 1) mkeys_poll(true); else app_media_cmd((int)(intptr_t)e.user.data1, (double)(intptr_t)e.user.data2, NULL); }
                     else if (e.type == DLG_EVENT) {
                         dlg_busy = false; char *out = e.user.data1; bool have = e.user.data2 != NULL;
-                        if (!have) { if (e.user.code == 1) { ED.on = true; ED.fresh = true; ED.purpose = E_PATH; snprintf(ED.buf, sizeof ED.buf, "%s", ST.music[0] ? ST.music : "~/Music"); ST.show_lib = 1; layout(); SDL_StartTextInput(); toast("Type your music folder path and press Enter (or drop the folder here)"); } else toast("Drop music files onto the window to add them"); }
+                        if (!have) { if (e.user.code == 1) { ED.on = true; ED.fresh = true; ED.purpose = E_PATH; snprintf(ED.buf, sizeof ED.buf, "%s", ST.music[0] ? ST.music : "~/Music"); ST.show_lib = 1; layout(); SDL_StartTextInput(); toast("Type your music folder path and press Enter (or drop the folder here)"); } else if (e.user.code == 3) toast("Drop the .wsz file onto the player window to add it"); else toast("Drop music files onto the window to add them"); }
                         else if (out && *out) {
                             if (e.user.code == 1) { out[strcspn(out, "\r\n")] = 0; set_music_folder(out); }
                             else { char **ps = NULL; int n = 0; for (char *t = strtok(out, "\n"); t; t = strtok(NULL, "\n")) { ps = xrealloc(ps, (n + 1) * sizeof(char *)); ps[n++] = t; } add_drops(ps, n); free(ps); }
