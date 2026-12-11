@@ -1,4 +1,4 @@
-# LMPlayer 1.2.3 (Linux)
+# LMPlayer 1.2.4 (Linux)
 
 A tiny skinnable music player in the style of the 2000s desktop jukeboxes. It's one
 11 MB program (all 38 skins are inside it) that uses about 15–30 MB of RAM: no browser, no Electron.
@@ -49,7 +49,7 @@ Sound goes through PulseAudio or PipeWire, or ALSA if neither is running.
 
 * Press **T** (Shift+T backwards), or click the **O** on the little strip at the left of the main window
   (or right-click any title bar) for the skin menu.
-* Add more classic `.wsz` skins (thousands are archived at <https://skins.webamp.org/>):
+* Add more classic `.wsz` skins:
   * double-click the downloaded `.wsz` file (after `sh install.sh`), or drag it onto the player window, or
   * open the skin menu: skins in your Downloads folder (and its subfolders) or on the Desktop are listed under
     **Downloaded, click to use**. **+ Add a skin file…** picks one from anywhere else.
@@ -129,6 +129,10 @@ See `source/Makefile` (needs a C compiler and SDL2 development files):
 The built-in skins are in `source/skins.pack`. `source/tools/` has the scripts that draw them
 (Python 3 with Pillow and cairocffi): `gen_hd.py` writes each skin's pixel-art and high-resolution sheets,
 `mkpack.py` bundles them.
+
+## What's new in 1.2.4
+
+* The skin menu no longer has a link to a skins website.
 
 ## What's new in 1.2.3
 
