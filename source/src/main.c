@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <stdarg.h>
+#include <malloc.h>
 
 #define MW 275
 #define MH 116
@@ -25,7 +26,7 @@ static const float PRESETV[][10] = {{0}, {0, 0, 0, 0, 0, 0, -7, -7, -7, -9.5}, {
 #define NPRESET ((int)(sizeof PRESETN / sizeof *PRESETN))
 
 static SDL_Window *win;
-static SDL_Surface *cv;
+static SDL_Surface *cv, *cv_own; /* cv: what the skin is drawn on (the window itself when no scaling is needed) */
 static int S = 2, W1, H1, eq_y = -1, pl_y = -1, libh;
 static bool showlib, quit, dirty = true;
 static Uint32 DLG_EVENT;
@@ -66,27 +67,37 @@ static void toast(const char *fmt, ...) { va_list a; va_start(a, fmt); vsnprintf
 /* ---------- skins list ---------- */
 static char **SKN; static int NSK;
 static int cmp_cstr(const void *a, const void *b) { return strcasecmp(base_name(*(char *const *)a), base_name(*(char *const *)b)); }
+static int NBUILTIN;
+#define BPRE "builtin:"
+static bool is_builtin(const char *p) { return !strncmp(p, BPRE, 8); }
 static void skins_scan(void) {
     for (int i = 0; i < NSK; i++) free(SKN[i]); free(SKN); SKN = NULL; NSK = 0;
+    NBUILTIN = skin_builtin_count();
+    for (int i = 0; i < NBUILTIN; i++) { char b[128]; snprintf(b, sizeof b, BPRE "%s", skin_builtin_name(i)); SKN = xrealloc(SKN, (NSK + 1) * sizeof(char *)); SKN[NSK++] = xstrdup(b); }
     char dirs[3][MAXP]; snprintf(dirs[0], MAXP, "%s/skins", exe_dir()); snprintf(dirs[1], MAXP, "%s/../share/lmplayer/skins", exe_dir()); snprintf(dirs[2], MAXP, "%s/skins", data_dir());
     for (int d = 0; d < 3; d++) {
         TrackList t = {0}; DIR *dd = opendir(dirs[d]); if (!dd) continue; struct dirent *e;
         while ((e = readdir(dd))) {
             const char *x = strrchr(e->d_name, '.'); if (!x || (strcasecmp(x, ".wsz") && strcasecmp(x, ".zip"))) continue;
-            bool dup = false; for (int i = 0; i < NSK; i++) if (!strcasecmp(base_name(SKN[i]), e->d_name)) dup = true;
+            char stem[256]; snprintf(stem, sizeof stem, "%s", e->d_name); stem[x - e->d_name] = 0;
+            bool dup = false; for (int i = 0; i < NSK; i++) if (!strcasecmp(base_name(SKN[i]), e->d_name) || (is_builtin(SKN[i]) && !strcasecmp(SKN[i] + 8, stem))) dup = true;
             if (dup) continue;
             char p[MAXP]; snprintf(p, sizeof p, "%s/%s", dirs[d], e->d_name);
             SKN = xrealloc(SKN, (NSK + 1) * sizeof(char *)); SKN[NSK++] = xstrdup(p);
         }
         closedir(dd); (void)t;
     }
-    qsort(SKN, NSK, sizeof(char *), cmp_cstr);
+    if (NSK > NBUILTIN) qsort(SKN + NBUILTIN, NSK - NBUILTIN, sizeof(char *), cmp_cstr);
 }
-static void skin_name(const char *p, char *o, int n) { snprintf(o, n, "%s", base_name(p)); char *e = strrchr(o, '.'); if (e) *e = 0; }
+static void skin_name(const char *p, char *o, int n) { if (is_builtin(p)) { snprintf(o, n, "%s", p + 8); return; } snprintf(o, n, "%s", base_name(p)); char *e = strrchr(o, '.'); if (e) *e = 0; }
 static void apply_skin(const char *path_in) {
-    char path[MAXP]; snprintf(path, sizeof path, "%s", path_in ? path_in : "");
-    bool ok = *path && skin_load_file(path);
-    if (!ok) { skin_load_default(); ST.skin[0] = 0; if (*path) toast("Couldn't read that skin, using Retro Classic"); }
+    char path[MAXP]; snprintf(path, sizeof path, "%s", path_in && *path_in ? path_in : BPRE "Retro Classic");
+    if (!is_builtin(path)) { /* 1.0 installed the built-in skins as files: use the embedded copy */
+        char n[256]; skin_name(path, n, sizeof n);
+        for (int i = 0; i < NBUILTIN; i++) if (!strcasecmp(n, skin_builtin_name(i))) { snprintf(path, sizeof path, BPRE "%s", skin_builtin_name(i)); break; }
+    }
+    bool ok = is_builtin(path) ? skin_load_builtin(path + 8) : skin_load_file(path);
+    if (!ok) { skin_load_default(); snprintf(ST.skin, sizeof ST.skin, BPRE "Retro Classic"); toast("Couldn't read that skin, using Retro Classic"); }
     else snprintf(ST.skin, sizeof ST.skin, "%s", path);
     marq_w = -1; dirty = true;
 }
@@ -103,10 +114,18 @@ static void layout(void) {
     if (!ST.mini && ST.show_pl) { pl_y = y; y += PH; }
     showlib = !ST.mini && ST.show_lib;
     W1 = MW + (showlib ? LW : 0); H1 = showlib ? (y > 348 ? y : 348) : y; libh = H1;
-    if (!cv || cv->w != W1 || cv->h != H1) { if (cv) SDL_FreeSurface(cv); cv = SDL_CreateRGBSurfaceWithFormat(0, W1, H1, 32, SDL_PIXELFORMAT_ARGB8888); }
+    if (ZM == S) { if (cv_own) SDL_FreeSurface(cv_own); cv_own = NULL; }
+    else if (!cv_own || cv_own->w != W1 * ZM || cv_own->h != H1 * ZM) { if (cv_own) SDL_FreeSurface(cv_own); cv_own = SDL_CreateRGBSurfaceWithFormat(0, W1 * ZM, H1 * ZM, 32, SDL_PIXELFORMAT_ARGB8888); }
     if (win) { int w, h; SDL_GetWindowSize(win, &w, &h); if (w != W1 * S || h != H1 * S) SDL_SetWindowSize(win, W1 * S, H1 * S); }
     dirty = true;
 }
+/* pixel look: skin drawn 1:1, then blown up; smooth look: everything drawn at window resolution */
+static void set_look(void) {
+    int z = ST.look ? S : 1; bool sm = ST.look != 0;
+    if (z != ZM || sm != SMOOTH || !SK.main) { ZM = z; SMOOTH = sm; apply_skin(ST.skin); malloc_trim(0); }
+    layout();
+}
+static void set_scale(int s) { S = CLAMP(s, 1, 4); ST.scale = S; set_look(); settings_save(); }
 static int q_rows(void) { return (PH - 58) / RH; }
 static int lib_rows(void) { return (libh - 40 - 53) / RH; }
 
@@ -361,6 +380,7 @@ static void menu_activate(int idx) {
     case M_SKINS:
         if (id == 9000) { char p[MAXP]; snprintf(p, sizeof p, "%s/skins", data_dir()); run_detached("xdg-open", p); toast("Put .wsz skins in this folder, or drop them on the player"); }
         else if (id == 9001) run_detached("xdg-open", "https://skins.webamp.org/");
+        else if (id == 9002 || id == 9003) { ST.look = id == 9002; set_look(); settings_save(); toast(ST.look ? "Smooth look" : "Pixel look"); }
         else if (id >= 0 && id < NSK) { apply_skin(SKN[id]); settings_save(); }
         break;
     case M_PRESETS:
@@ -425,6 +445,31 @@ static void update_vis(void) {
 /* ---------- drawing ---------- */
 static bool P(int id) { return pressed == id; }
 static Uint32 dim(Uint32 c, Uint32 bg) { return 0xFF000000 | (((c >> 16 & 255) + (bg >> 16 & 255)) / 2) << 16 | (((c >> 8 & 255) + (bg >> 8 & 255)) / 2) << 8 | ((c & 255) + (bg & 255)) / 2; }
+static Uint32 lerpc(Uint32 a, Uint32 b, float t) {
+    int r = (int)((a >> 16 & 255) + ((int)(b >> 16 & 255) - (int)(a >> 16 & 255)) * t), g = (int)((a >> 8 & 255) + ((int)(b >> 8 & 255) - (int)(a >> 8 & 255)) * t), bb = (int)((a & 255) + ((int)(b & 255) - (int)(a & 255)) * t);
+    return 0xFF000000 | r << 16 | g << 8 | bb;
+}
+static Uint32 vis_col(float f) { /* f: 0 top .. 1 bottom of the analyzer, smooth across the 16 skin colours */
+    float k = CLAMP(f, 0, 1) * 15; int i = (int)k; if (i > 14) i = 14; return lerpc(SK.vis[2 + i], SK.vis[3 + i], k - i);
+}
+static void draw_vis_smooth(void) {
+    int z = ZM, X0 = 24 * z, Y0 = 43 * z, W = 76 * z, H = 16 * z, dot = z >= 3 ? 2 : 1;
+    for (int y = 1; y < 16; y += 2) for (int x = 1; x < 76; x += 2) fill_px(cv, X0 + x * z + (z - dot) / 2, Y0 + y * z + (z - dot) / 2, dot, dot, SK.vis[1]);
+    if (vismode == 0) for (int i = 0; i < 19; i++) {
+        int x = X0 + i * 4 * z, w = 3 * z, h = (int)lroundf(bars[i] * H);
+        for (int y = H - h; y < H; y++) fill_px(cv, x, Y0 + y, w, 1, vis_col((float)y / (H - 1)));
+        int ph = (int)ceilf(peaks[i] * H), t = z > 2 ? z / 2 : 1; if (ph >= t) fill_px(cv, x, Y0 + H - ph, w, t, SK.vis[23]);
+    }
+    else if (vismode == 1) {
+        int ly = -1, th = z > 2 ? z / 2 : 1;
+        for (int x = 0; x < W; x++) {
+            float fx = (float)x / z, fr = fx - (int)fx; int i0 = CLAMP((int)fx, 0, 75), i1 = CLAMP(i0 + 1, 0, 75);
+            float sv = (scope[i0] * (1 - fr) + scope[i1] * fr) * 1.6f; int y = CLAMP((int)lroundf(H / 2.f + sv * H / 2.f), 0, H - th);
+            int a = ly < 0 ? y : ly, c = CLAMP((int)(fabsf(sv) * 5), 0, 4);
+            fill_px(cv, X0 + x, Y0 + (a < y ? a : y), 1, abs(y - a) + th, SK.vis[18 + c]); ly = y;
+        }
+    }
+}
 static void draw_main(void) {
     blit(SK.main, 0, 0, MW, MH, cv, 0, 0);
     blit(SK.title, 27, 0, MW, 14, cv, 0, 0);
@@ -440,14 +485,17 @@ static void draw_main(void) {
     for (int i = 0; i < 4; i++) blit(SK.num, dg[i] * 9, 0, 9, 13, cv, xs[i], 26);
     /* visualizer */
     fill(cv, 24, 43, 76, 16, SK.vis[0]);
+    if (ZM > 1) draw_vis_smooth();
+    else {
     for (int y = 1; y < 16; y += 2) for (int x = 1; x < 76; x += 2) fill(cv, 24 + x, 43 + y, 1, 1, SK.vis[1]);
     if (vismode == 0) for (int i = 0; i < 19; i++) {
         int h = (int)lroundf(bars[i] * 16); for (int y = 16 - h; y < 16; y++) fill(cv, 24 + i * 4, 43 + y, 3, 1, SK.vis[2 + y]);
         int ph = (int)ceilf(peaks[i] * 16); if (ph >= 1) fill(cv, 24 + i * 4, 43 + 16 - ph, 3, 1, SK.vis[23]);
     }
     else if (vismode == 1) { int ly = -1; for (int x = 0; x < 76; x++) { float sv = scope[x] * 1.6f; int y = CLAMP((int)lroundf(8 + sv * 8), 0, 15); int a = ly < 0 ? y : ly; int c = CLAMP((int)(fabsf(sv) * 5), 0, 4); fill(cv, 24 + x, 43 + (a < y ? a : y), 1, abs(y - a) + 1, SK.vis[18 + c]); ly = y; } }
+    }
     /* marquee */
-    SDL_Rect clip = {111, 27, 154, 6}; SDL_SetClipRect(cv, &clip);
+    SDL_Rect clip = {111 * ZM, 27 * ZM, 154 * ZM, 6 * ZM}; SDL_SetClipRect(cv, &clip);
     skin_text(cv, 111, 27, "                                ", 0);
     if (marq_w < 0) marq_w = skin_text_w(marq);
     if (marq_w <= 154) skin_text(cv, 111, 27, marq, 0);
@@ -482,13 +530,13 @@ static void draw_eq(int y0) {
     blit(SK.eq, 224, P(B_PRESETS) ? 176 : 164, 44, 12, cv, 217, y0 + 18);
     blit(SK.eq, 0, 294, 113, 19, cv, 86, y0 + 17);
     blit(SK.eq, 0, 314, 113, 1, cv, 86, y0 + 17 + CLAMP((int)lroundf(9 - ST.pre / 12 * 9), 0, 18));
-    int ly = -1;
-    for (int x = 0; x < 109; x++) {
-        float f = x / 108.f * 9; int i = (int)f; float tt = f - i;
+    int ly = -1, z = ZM, th = z <= 1 ? 1 : (z * 3 + 2) / 4;
+    for (int x = 0; x < 109 * z; x++) {
+        float f = x / (108.f * z) * 9; int i = (int)f; if (i > 8) i = 8; float tt = f - i;
         float p0 = ST.eq[i > 0 ? i - 1 : 0], p1 = ST.eq[i], p2 = ST.eq[i < 9 ? i + 1 : 9], p3 = ST.eq[i < 8 ? i + 2 : 9];
         float v = .5f * ((2 * p1) + (-p0 + p2) * tt + (2 * p0 - 5 * p1 + 4 * p2 - p3) * tt * tt + (-p0 + 3 * p1 - 3 * p2 + p3) * tt * tt * tt);
-        int y = CLAMP((int)lroundf(9 - v / 12 * 9), 0, 18), a = ly < 0 ? y : ly;
-        for (int k = (a < y ? a : y); k <= (a > y ? a : y); k++) fill(cv, 88 + x, y0 + 17 + k, 1, 1, SK.eqline[k]);
+        int y = CLAMP((int)floorf((9 - v / 12 * 9) * z + (z - th) / 2.f + .5f), 0, 19 * z - th), a = ly < 0 ? y : ly;
+        for (int k = (a < y ? a : y); k <= (a > y ? a : y) + th - 1; k++) fill_px(cv, 88 * z + x, (y0 + 17) * z + k, 1, 1, SK.eqline[CLAMP(k / z, 0, 18)]);
         ly = y;
     }
     for (int k = 0; k < 11; k++) {
@@ -577,7 +625,7 @@ static void overlay(SDL_Surface *ws) {
         if (ED.on) {
             const char *what = ED.purpose == E_PATH ? "Folder path: " : "Name: ";
             snprintf(b, sizeof b, "%s%s%s", what, ED.buf, (SDL_GetTicks() / 500) % 2 ? "|" : " ");
-            fill(ws, (x0 + LSX + 48) * S, 23 * S, (sx - x0 - LSX - 52) * S, 12 * S, SK.pl_sel); T(ws, x0 + LSX + 50, 23, 12, b, C, sx - x0 - LSX - 56);
+            fill_px(ws, (x0 + LSX + 48) * S, 23 * S, (sx - x0 - LSX - 52) * S, 12 * S, SK.pl_sel); T(ws, x0 + LSX + 50, 23, 12, b, C, sx - x0 - LSX - 56);
         } else {
             if (ST.music[0]) T(ws, x0 + LSX + 50, 23, 12, ST.music, Dm, sx - x0 - LSX - 56); else T(ws, x0 + LSX + 50, 23, 12, "No music folder yet", Dm, sx - x0 - LSX - 56);
         }
@@ -621,14 +669,14 @@ static void overlay(SDL_Surface *ws) {
     if (rdrag_on) {
         int n = 0; if (rdrag_src == 1) { for (int i = 0; i < Q.n; i++) n += Q.v[i].sel; } else n = sel_count();
         snprintf(b, sizeof b, "%d song%s", n, n == 1 ? "" : "s"); int w = ttf_width(b, fpx()) + 12;
-        fill(ws, mx + 12, my + 10, w, fpx() + 8, SK.pl_sel); ttf_draw(ws, mx + 18, my + 13, b, SK.pl_current, fpx(), 0);
+        fill_px(ws, mx + 12, my + 10, w, fpx() + 8, SK.pl_sel); ttf_draw(ws, mx + 18, my + 13, b, SK.pl_current, fpx(), 0);
     }
     if (MN.on) {
         int vis = menu_vis_items(), n = MN.n - MN.top < vis ? MN.n - MN.top : vis, h = n * MN.ih + 8;
-        fill(ws, MN.x - 1, MN.y - 1, MN.w + 2, h + 2, SK.pl_normal); fill(ws, MN.x, MN.y, MN.w, h, SK.pl_bg);
+        fill_px(ws, MN.x - 1, MN.y - 1, MN.w + 2, h + 2, SK.pl_normal); fill_px(ws, MN.x, MN.y, MN.w, h, SK.pl_bg);
         for (int i = 0; i < n; i++) {
             int k = MN.top + i, y = MN.y + 4 + i * MN.ih;
-            if (k == MN.hover && MN.id[k] >= 0) fill(ws, MN.x + 2, y, MN.w - 4, MN.ih, SK.pl_sel);
+            if (k == MN.hover && MN.id[k] >= 0) fill_px(ws, MN.x + 2, y, MN.w - 4, MN.ih, SK.pl_sel);
             Uint32 c = MN.id[k] < 0 ? dim(SK.pl_normal, SK.pl_bg) : k == MN.hover ? SK.pl_current : SK.pl_normal;
             ttf_draw(ws, MN.x + 12, y + 4, MN.lab[k], c, fpx(), MN.w - 20);
         }
@@ -636,18 +684,19 @@ static void overlay(SDL_Surface *ws) {
     if (SDL_GetTicks() < toast_until) {
         int px = fpx(), w = ttf_width(toast_msg, px) + 24; if (w > W1 * S - 16) w = W1 * S - 16;
         int x = (W1 * S - w) / 2, y = H1 * S - px - 28;
-        fill(ws, x - 1, y - 1, w + 2, px + 18, SK.pl_normal); fill(ws, x, y, w, px + 16, SK.pl_bg); ttf_draw(ws, x + 12, y + 8, toast_msg, SK.pl_current, px, w - 24);
+        fill_px(ws, x - 1, y - 1, w + 2, px + 18, SK.pl_normal); fill_px(ws, x, y, w, px + 16, SK.pl_bg); ttf_draw(ws, x + 12, y + 8, toast_msg, SK.pl_current, px, w - 24);
     }
 }
 static void render(void) {
+    SDL_Surface *ws = SDL_GetWindowSurface(win); if (!ws) return;
+    cv = cv_own ? cv_own : ws;
     fill(cv, 0, 0, W1, H1, 0xFF000000);
     draw_main();
     if (eq_y >= 0) draw_eq(eq_y);
     if (pl_y >= 0) draw_pl(pl_y);
     if (showlib) draw_lib();
-    SDL_Surface *ws = SDL_GetWindowSurface(win); if (!ws) return;
     SDL_Rect dr = {0, 0, W1 * S, H1 * S};
-    if (S == 1) SDL_BlitSurface(cv, NULL, ws, NULL); else SDL_BlitScaled(cv, NULL, ws, &dr);
+    if (cv != ws) SDL_BlitScaled(cv, NULL, ws, &dr);
     overlay(ws);
     SDL_UpdateWindowSurface(win);
 }
@@ -720,8 +769,13 @@ static void sel_click_l(int i, SDL_Keymod m) {
 }
 static int focus_list; /* 1 queue, 2 library */
 static void open_skin_menu(void) {
-    menu_new(M_SKINS); char n[256];
-    for (int i = 0; i < NSK && i < 120; i++) { skin_name(SKN[i], n, sizeof n); char b[300]; snprintf(b, sizeof b, "%s%s", !strcmp(SKN[i], ST.skin) ? "✓ " : "   ", n); menu_add(b, i); }
+    menu_new(M_SKINS); char n[256], b[300];
+    menu_add(ST.look ? "✓ Smooth look" : "   Smooth look", 9002); menu_add(ST.look ? "   Pixel look" : "✓ Pixel look", 9003);
+    menu_add("BUILT-IN SKINS", -1);
+    for (int i = 0; i < NSK && i < 120; i++) {
+        if (i == NBUILTIN) menu_add("YOUR SKINS", -1);
+        skin_name(SKN[i], n, sizeof n); snprintf(b, sizeof b, "%s%s", !strcmp(SKN[i], ST.skin) ? "✓ " : "   ", n); menu_add(b, i);
+    }
     menu_add("Open my skins folder", 9000); menu_add("Get more classic skins online", 9001); menu_show(mx, my);
 }
 static void toggle(int *v) { *v = !*v; layout(); settings_save(); }
@@ -733,7 +787,7 @@ static void button_action(int id, int arg) {
     case B_CLOSE: quit = true; break;
     case B_CLA: ST.ontop = !ST.ontop; SDL_SetWindowAlwaysOnTop(win, ST.ontop); toast(ST.ontop ? "Always on top" : "Normal window"); break;
     case B_CLI: toggle(&ST.show_lib); break;
-    case B_CLD: S = S >= 2 ? 1 : 2; ST.scale = S; layout(); settings_save(); break;
+    case B_CLD: set_scale(S >= 2 ? 1 : 2); break;
     case B_CLV: vismode = (vismode + 1) % 3; ST.vismode = vismode; break;
     case B_PREV: do_prev(); break;
     case B_PLAY: do_play(); break;
@@ -897,8 +951,63 @@ static void list_key(int key, SDL_Keymod km) {
         sel_click_l(i, km & KMOD_SHIFT); vanchor = i; if (i < vscroll) vscroll = i; if (i >= vscroll + lib_rows()) vscroll = i - lib_rows() + 1;
     }
 }
+/* ---------- media keys (also reached through MPRIS and the global X11 grab, see mkeys.c) ---------- */
+static int unmute_vol;
+void app_now_playing(NowPlaying *np) {
+    memset(np, 0, sizeof *np); bool pl = audio_playing(), ld = audio_loaded();
+    np->status = pl ? 1 : (ld && audio_pos() > 0.05) ? 2 : 0;
+    np->t = qcur >= 0 && qcur < Q.n ? &Q.v[qcur] : NULL; np->index = np->t ? qcur : -1; np->count = Q.n;
+    np->vol = ST.vol; np->shuffle = ST.shuffle; np->repeat = ST.repeat; np->pos = ld ? audio_pos() : 0; np->len = ld ? audio_len() : 0;
+}
+static int hexv(int c) { return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1; }
+void app_media_cmd(int cmd, double a, const char *s) {
+    dirty = true;
+    switch (cmd) {
+    case MK_PLAYPAUSE: if (audio_playing()) audio_pause(); else if (audio_loaded() && qcur >= 0) audio_play(); else do_play(); break;
+    case MK_PLAY: if (!audio_playing()) { if (audio_loaded() && qcur >= 0) audio_play(); else do_play(); } break;
+    case MK_PAUSE: if (audio_playing()) audio_pause(); break;
+    case MK_STOP: do_stop(); break;
+    case MK_NEXT: do_next(true); break;
+    case MK_PREV: do_prev(); break;
+    case MK_SEEK_REL: if (audio_loaded()) { double p = audio_pos() + a; if (p >= audio_len()) do_next(true); else audio_seek(p < 0 ? 0 : p); } break;
+    case MK_SEEK_ABS: if (audio_loaded()) audio_seek(a); break;
+    case MK_VOLUME: set_vol((int)lround(CLAMP(a, 0, 1) * 100)); break;
+    case MK_VOL_STEP: set_vol(ST.vol + (int)a); toast("Volume %d%%", ST.vol); break;
+    case MK_MUTE: if (ST.vol > 0) { unmute_vol = ST.vol; set_vol(0); toast("Muted"); } else { set_vol(unmute_vol > 0 ? unmute_vol : 60); toast("Volume %d%%", ST.vol); } break;
+    case MK_SHUFFLE: ST.shuffle = a != 0; settings_save(); break;
+    case MK_LOOP: ST.repeat = CLAMP((int)a, 0, 2); settings_save(); break;
+    case MK_RAISE: SDL_RestoreWindow(win); SDL_RaiseWindow(win); break;
+    case MK_QUIT: quit = true; break;
+    case MK_OPEN:
+        if (s && !strncmp(s, "file://", 7)) {
+            char p[MAXP]; int k = 0; const char *u = s + 7; if (!strncmp(u, "localhost/", 10)) u += 9;
+            for (; *u && k < MAXP - 1; u++) { if (*u == '%' && hexv(u[1]) >= 0 && hexv(u[2]) >= 0) { p[k++] = (char)(hexv(u[1]) * 16 + hexv(u[2])); u += 2; } else p[k++] = *u; }
+            p[k] = 0; int first = Q.n; char *pp = p; add_drops(&pp, 1); if (Q.n > first) q_play(first);
+        }
+        break;
+    }
+}
+static bool media_key(SDL_KeyboardEvent *e) {
+    int cmd = 0; double a = 0;
+    switch (e->keysym.sym) {
+    case SDLK_AUDIOPLAY: cmd = MK_PLAYPAUSE; break;
+    case SDLK_AUDIOSTOP: cmd = MK_STOP; break;
+    case SDLK_AUDIONEXT: cmd = MK_NEXT; break;
+    case SDLK_AUDIOPREV: cmd = MK_PREV; break;
+    case SDLK_AUDIOMUTE: case SDLK_MUTE: cmd = MK_MUTE; break;
+    case SDLK_VOLUMEUP: cmd = MK_VOL_STEP; a = 5; break;
+    case SDLK_VOLUMEDOWN: cmd = MK_VOL_STEP; a = -5; break;
+    case SDLK_AUDIOREWIND: cmd = MK_SEEK_REL; a = -10; break;
+    case SDLK_AUDIOFASTFORWARD: cmd = MK_SEEK_REL; a = 10; break;
+    case SDLK_MEDIASELECT: return true;
+    default: return false;
+    }
+    if (e->repeat && cmd != MK_VOL_STEP && cmd != MK_SEEK_REL) return true;
+    app_media_cmd(cmd, a, NULL); return true;
+}
 static void on_key(SDL_KeyboardEvent *e) {
     int k = e->keysym.sym; SDL_Keymod m = e->keysym.mod; bool ctrl = m & KMOD_CTRL, shift = m & KMOD_SHIFT; dirty = true;
+    if (media_key(e)) return;
     if (MN.on) { if (k == SDLK_ESCAPE) MN.on = false; else if (k == SDLK_DOWN || k == SDLK_UP) { int h = MN.hover; do h = (h + (k == SDLK_DOWN ? 1 : -1) + MN.n) % MN.n; while (MN.id[h] < 0 && h != MN.hover); MN.hover = h; } else if (k == SDLK_RETURN) menu_activate(MN.hover); return; }
     if (ED.on) { if (k == SDLK_RETURN || k == SDLK_KP_ENTER) finish_edit(true); else if (k == SDLK_ESCAPE) finish_edit(false); else if (k == SDLK_BACKSPACE && ED.fresh) { ED.buf[0] = 0; ED.fresh = false; } else if (k == SDLK_BACKSPACE) { int l = strlen(ED.buf); while (l > 0 && (ED.buf[l - 1] & 0xC0) == 0x80) l--; if (l > 0) ED.buf[l - 1] = 0; } return; }
     if (search_focus) {
@@ -907,8 +1016,8 @@ static void on_key(SDL_KeyboardEvent *e) {
         else if (k == SDLK_BACKSPACE) { int l = strlen(search); while (l > 0 && (search[l - 1] & 0xC0) == 0x80) l--; if (l > 0) search[l - 1] = 0; build_view(); }
         return;
     }
-    if (ctrl && (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS)) { S = S < 4 ? S + 1 : 4; ST.scale = S; layout(); return; }
-    if (ctrl && (k == SDLK_MINUS || k == SDLK_KP_MINUS)) { S = S > 1 ? S - 1 : 1; ST.scale = S; layout(); return; }
+    if (ctrl && (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS)) { set_scale(S + 1); return; }
+    if (ctrl && (k == SDLK_MINUS || k == SDLK_KP_MINUS)) { set_scale(S - 1); return; }
     if (ctrl && k == SDLK_a) { if (focus_list == 1) for (int i = 0; i < Q.n; i++) Q.v[i].sel = 1; else for (int i = 0; i < VN; i++) VR[i].sel = 1; return; }
     if (ctrl && k == SDLK_f) { search_focus = true; ST.show_lib = 1; layout(); SDL_StartTextInput(); return; }
     if (ctrl && k == SDLK_l) { choose_folder(); return; }
@@ -920,6 +1029,7 @@ static void on_key(SDL_KeyboardEvent *e) {
     case SDLK_t: cycle_skin(shift ? -1 : 1); break;
     case SDLK_s: button_action(B_SHUF, 0); break; case SDLK_r: button_action(B_REP, 0); break;
     case SDLK_m: toggle(&ST.mini); break;
+    case SDLK_p: ST.look = !ST.look; set_look(); settings_save(); toast(ST.look ? "Smooth look (P switches back to pixel)" : "Pixel look (P switches back to smooth)"); break;
     case SDLK_SLASH: search_focus = true; ST.show_lib = 1; layout(); SDL_StartTextInput(); break;
     case SDLK_LEFT: case SDLK_RIGHT: if (audio_loaded()) audio_seek(audio_pos() + (k == SDLK_RIGHT ? 5 : -5)); break;
     case SDLK_PLUS: case SDLK_EQUALS: case SDLK_KP_PLUS: set_vol(ST.vol + 5); break;
@@ -931,7 +1041,7 @@ static void on_key(SDL_KeyboardEvent *e) {
         break;
     case SDLK_DELETE: case SDLK_BACKSPACE: if (focus_list == 1) q_remove_sel(); else if (focus_list == 2 && view == V_PL) remove_from_playlist(); break;
     case SDLK_ESCAPE: if (search[0]) { search[0] = 0; build_view(); } break;
-    case SDLK_F1: toast("Z X C V B: prev play pause stop next · L: add files · Ctrl+L: music folder · T: next skin · Ctrl+F: search · M: mini · Ctrl +/−: size"); break;
+    case SDLK_F1: toast("Z X C V B: prev play pause stop next · L: add files · Ctrl+L: music folder · T: next skin · P: pixel/smooth · Ctrl+F: search · M: mini · Ctrl +/−: size · media keys: %s", mkeys_status()); break;
     }
 }
 static void on_text(const char *t) {
@@ -951,7 +1061,7 @@ static SDL_Surface *make_icon(void) {
 }
 static long rss_kb(void) { FILE *f = fopen("/proc/self/status", "r"); char l[256]; long v = 0; while (f && fgets(l, sizeof l, f)) if (!strncmp(l, "VmRSS:", 6)) v = atol(l + 6); if (f) fclose(f); return v; }
 int main(int argc, char **argv) {
-    const char *shot = NULL; int shot_frames = 30; bool want_play = false, mem = false; const char *libarg = NULL, *skinarg = NULL; int viewpl = -1;
+    const char *shot = NULL, *lookarg = NULL; bool nomk = false; int shot_frames = 30; bool want_play = false, mem = false; const char *libarg = NULL, *skinarg = NULL; int viewpl = -1;
     char **files = NULL; int nfiles = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
@@ -962,24 +1072,28 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--skin") && i + 1 < argc) skinarg = argv[++i];
         else if (!strcmp(argv[i], "--view-playlist") && i + 1 < argc) viewpl = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) ST.scale = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--look") && i + 1 < argc) lookarg = argv[++i];
+        else if (!strcmp(argv[i], "--no-key-grab")) nomk = true;
         else if (!strcmp(argv[i], "--version")) { printf("LMPlayer %s\n", RP_VERSION); return 0; }
-        else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) { printf("Usage: lmplayer [files or folders...]\nLMPlayer %s: a tiny skinnable music player.\nKeys: Z X C V B transport, L add files, Ctrl+L music folder, T next skin, Ctrl+F search, M mini mode, Ctrl +/- size, F1 help.\n", RP_VERSION); return 0; }
+        else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) { printf("Usage: lmplayer [files or folders...]\nLMPlayer %s: a tiny skinnable music player.\nKeys: Z X C V B transport, L add files, Ctrl+L music folder, T next skin, P pixel/smooth look, Ctrl+F search, M mini mode, Ctrl +/- size, F1 help.\nMedia keys (play/pause, next, previous, stop, Fn combos, headset buttons) work through MPRIS even when the window is in the background.\nOptions: --look pixel|smooth, --skin NAME, --scale 1-4, --no-key-grab (leave the media keys to the desktop), --version\n", RP_VERSION); return 0; }
         else { files = xrealloc(files, (nfiles + 1) * sizeof(char *)); files[nfiles++] = argv[i]; }
     }
     int sc = ST.scale; settings_load(); if (sc) ST.scale = sc;
+    if (lookarg) ST.look = strcmp(lookarg, "pixel") != 0;
+    mallopt(M_MMAP_THRESHOLD, 256 * 1024);
     srand((unsigned)SDL_GetPerformanceCounter());
     SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
     SDL_SetHint("SDL_VIDEO_X11_WMCLASS", "lmplayer"); SDL_SetHint(SDL_HINT_APP_NAME, "LMPlayer");
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+    SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0"); /* plain shared-memory framebuffer: no GPU driver loaded, far less RAM */
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) { fprintf(stderr, "lmplayer: %s\n", SDL_GetError()); return 1; }
     DLG_EVENT = SDL_RegisterEvents(1);
-    ttf_init(); skin_load_default(); skins_scan();
+    ttf_init(); skins_scan();
     if (skinarg) { for (int i = 0; i < NSK; i++) { char n[256]; skin_name(SKN[i], n, sizeof n); if (!strcasecmp(n, skinarg)) snprintf(ST.skin, sizeof ST.skin, "%s", SKN[i]); } }
-    if (ST.skin[0]) apply_skin(ST.skin);
     if (ST.scale >= 1 && ST.scale <= 4) S = ST.scale;
     else { SDL_DisplayMode dm; S = (SDL_GetDesktopDisplayMode(0, &dm) == 0 && dm.w >= 1600 && dm.h >= 1000) ? 2 : 1; }
     vismode = ST.vismode % 3;
-    layout();
+    set_look();
     win = SDL_CreateWindow("LMPlayer", ST.x >= 0 ? ST.x : (int)SDL_WINDOWPOS_CENTERED, ST.y >= 0 ? ST.y : (int)SDL_WINDOWPOS_CENTERED, W1 * S, H1 * S, SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!win) { fprintf(stderr, "lmplayer: %s\n", SDL_GetError()); return 1; }
     SDL_Surface *ic = make_icon(); SDL_SetWindowIcon(win, ic); SDL_FreeSurface(ic);
@@ -995,6 +1109,7 @@ int main(int argc, char **argv) {
     else if (Q.n) q_open(CLAMP(ST.qpos, 0, Q.n - 1));
     set_marquee(); build_view();
     if (want_play && audio_loaded()) audio_play();
+    mkeys_init(ST.mediakeys && !nomk);
     Uint32 last = 0; int frames = 0;
     while (!quit) {
         SDL_Event e;
@@ -1013,7 +1128,8 @@ int main(int argc, char **argv) {
                 case SDL_DROPFILE: { char *p = e.drop.file; add_drops(&p, 1); SDL_free(p); break; }
                 case SDL_WINDOWEVENT: dirty = true; break;
                 default:
-                    if (e.type == DLG_EVENT) {
+                    if (e.type == MK_EVENT) { if (e.user.code == 1) mkeys_poll(true); else app_media_cmd((int)(intptr_t)e.user.data1, (double)(intptr_t)e.user.data2, NULL); }
+                    else if (e.type == DLG_EVENT) {
                         dlg_busy = false; char *out = e.user.data1; bool have = e.user.data2 != NULL;
                         if (!have) { if (e.user.code == 1) { ED.on = true; ED.fresh = true; ED.purpose = E_PATH; snprintf(ED.buf, sizeof ED.buf, "%s", ST.music[0] ? ST.music : "~/Music"); ST.show_lib = 1; layout(); SDL_StartTextInput(); toast("Type your music folder path and press Enter (or drop the folder here)"); } else toast("Drop music files onto the window to add them"); }
                         else if (out && *out) {
@@ -1025,6 +1141,7 @@ int main(int argc, char **argv) {
                 }
             } while (SDL_PollEvent(&e));
         }
+        mkeys_poll(false); mkeys_update();
         if (audio_take_ended()) { if (ST.repeat == 2) { audio_seek(0); audio_play(); } else do_next(false); }
         if (lib_poll()) { rebuild_folders(); build_view(); if (viewpl >= 0 && viewpl < NPLS) { set_view(V_PL, viewpl, NULL); viewpl = -1; } char b[64]; snprintf(b, sizeof b, "%d", LIB.n); toast("Library ready: %s songs", b); }
         Uint32 now = SDL_GetTicks();
@@ -1039,6 +1156,6 @@ int main(int argc, char **argv) {
     }
     if (mem) printf("RSS %ld KB\n", rss_kb());
     SDL_GetWindowPosition(win, &ST.x, &ST.y); ST.qpos = qcur < 0 ? 0 : qcur; settings_save(); q_save();
-    audio_shutdown(); SDL_DestroyWindow(win); SDL_Quit();
+    mkeys_shutdown(); audio_shutdown(); SDL_DestroyWindow(win); SDL_Quit();
     return 0;
 }

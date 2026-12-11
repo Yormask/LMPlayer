@@ -1,7 +1,7 @@
-# LMPlayer 1.0 (Linux)
+# LMPlayer 1.1 (Linux)
 
 A tiny skinnable music player in the style of the 2000s desktop jukeboxes. It's one
-2 MB program that uses about 15–30 MB of RAM: no browser, no Electron.
+7 MB program (all 23 skins are inside it) that uses about 15–30 MB of RAM: no browser, no Electron.
 
 ## Run it
 
@@ -9,7 +9,9 @@ A tiny skinnable music player in the style of the 2000s desktop jukeboxes. It's 
 
 or install it into your app menu (no sudo needed):
 
-    ./install.sh
+    sh install.sh
+
+(If you downloaded the files from GitHub instead of the release archive, run `chmod +x lmplayer` before `./lmplayer`.)
 
 It runs on any 64-bit Linux desktop from roughly 2018 on (glibc 2.27+), on X11 or Wayland.
 Sound goes through PulseAudio or PipeWire, or ALSA if neither is running.
@@ -36,13 +38,38 @@ Sound goes through PulseAudio or PipeWire, or ALSA if neither is running.
 
 ## Skins
 
-23 original skins are built in: classic 2000s looks (Retro Classic, Luna Blue/Olive, Aqua Gel, Brushed
+23 original skins are built into the program: classic 2000s looks (Retro Classic, Luna Blue/Olive, Aqua Gel, Brushed
 Metal, Gloss Black, Royale Noir, Candy, Scene Queen, Hi-Fi VFD, Mono LCD…), modern flat ones (Modern Midnight, Snow,
 Frost, Coral) and cyberpunk ones (Neon City, Night Market, Synth Grid, Red Ronin).
 
-* Press **T** (Shift+T backwards), or click the **O** on the little strip at the left of the main window.
+* Press **T** (Shift+T backwards), or click the **O** on the little strip at the left of the main window
+  (or right-click any title bar) for the skin menu.
 * Add more: drop any classic `.wsz` skin file onto the player. Thousands of them are archived at
-  <https://skins.webamp.org/>. Your skins are kept in `~/.local/share/lmplayer/skins/`.
+  <https://skins.webamp.org/>. Your own skins are kept in `~/.local/share/lmplayer/skins/`.
+
+### Pixel or smooth look
+
+Every skin can be shown two ways. Switch with **P**, or with **Smooth look / Pixel look** at the top of the skin menu.
+
+* **Smooth** (the default): the built-in skins are drawn from high-resolution artwork with sharp text, round
+  shapes and smooth gradients at every size (Ctrl + / Ctrl −). Classic `.wsz` skins you add are enlarged with
+  an edge-smoothing filter.
+* **Pixel**: the original 2000s pixel art, enlarged with hard square pixels.
+
+## Media keys
+
+The keyboard's media keys (play/pause, next, previous, stop), the media functions on Fn + F-key combinations,
+headset and Bluetooth headphone buttons, and the desktop's media controls all work, **even when LMPlayer is in
+the background or minimized**:
+
+* On GNOME, KDE Plasma, Cinnamon, Budgie and other desktops that route media keys, the player shows up as a
+  media player (MPRIS), with the song title in the desktop's media widget. `playerctl play-pause`,
+  `playerctl next` etc. work too, so you can bind them to any key you like.
+* On window managers that don't handle media keys at all (i3, Openbox, bspwm…), LMPlayer takes the
+  media keys itself, but only the ones no other program is using.
+  Start it with `--no-key-grab` (or set `grab_media_keys=0` in the settings file) if you'd rather it didn't.
+* Volume and mute keys normally control the system volume. When the desktop leaves them free
+  and the player window is focused, they change the player's volume instead.
 
 ## Keys
 
@@ -58,9 +85,11 @@ Frost, Coral) and cyberpunk ones (Neon City, Night Market, Synth Grid, Red Ronin
 | Enter, Delete, Ctrl+A | Play, remove or select all in the focused list |
 | T / Shift+T | Next / previous skin |
 | S, R | Shuffle, repeat (off → all → one) |
+| P | Smooth / pixel look |
 | M | Mini mode (main window only) |
 | Ctrl + / Ctrl − | Bigger / smaller (1×–4×) |
 | F1 | Key reminder |
+| Media keys / Fn combos | Play/pause, next, previous, stop, seek, volume, mute |
 
 On the left strip of the main window: **O** = skins, **A** = always on top, **I** = show/hide the library,
 **D** = double size, **V** = visualizer style. Click the time to show remaining time. Drag any title bar to move the window.
@@ -68,19 +97,34 @@ On the left strip of the main window: **O** = skins, **A** = always on top, **I*
 ## Files it uses
 
 * `~/.config/lmplayer/settings.ini`, `library.tsv` (tag cache), `queue.m3u8`, `playlists/`
-* `~/.local/share/lmplayer/skins/`
+* `~/.local/share/lmplayer/skins/` (skins you add)
+
+Command-line options: `lmplayer [files or folders]`, `--look pixel|smooth`, `--skin NAME`, `--scale 1-4`,
+`--no-key-grab`, `--version`, `--help`.
 
 File and folder pickers use `zenity` or `kdialog` if one is installed. Without either, you can
 type the folder path, or drop folders and files onto the window.
 
 ## Uninstall
 
-    ./uninstall.sh
+    sh uninstall.sh
+
+Your settings, playlists and added skins are kept unless you delete them yourself.
 
 ## Build from source
 
 See `source/Makefile` (needs a C compiler and SDL2 development files):
 
     cd source && make && ./lmplayer
+
+The built-in skins are in `source/skins.pack`. `source/tools/` has the scripts that draw them
+(Python 3 with Pillow and cairocffi): `gen_hd.py` writes each skin's pixel-art and high-resolution sheets,
+`mkpack.py` bundles them.
+
+## What's new in 1.1
+
+* All 23 skins are now inside the program, so it works from any folder without a `skins` directory.
+* Smooth look with high-resolution versions of every built-in skin; switch back to the pixel look with **P**.
+* Media keys, Fn media combos and headset buttons work in the background (MPRIS), plus `playerctl` support.
 
 Built with SDL2 (zlib license), miniaudio and stb (public domain / MIT). See `LICENSES/`.

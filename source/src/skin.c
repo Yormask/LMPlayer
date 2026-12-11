@@ -2,24 +2,50 @@
 #include "rp.h"
 #include "stb_image.h"
 #include "stb_truetype.h"
-#include "default_skin.h"
+#include <malloc.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
 Skin SK;
-static Skin DEF;
+int ZM = 1;        /* drawing zoom: 1 in the pixel look, the window scale in the smooth look */
+bool SMOOTH;
 static const char *SHEETS[13] = {"main", "titlebar", "cbuttons", "numbers", "text", "playpaus", "monoster", "volume", "balance", "posbar", "shufrep", "eqmain", "pledit"};
 static SDL_Surface **slot(Skin *s, int i) {
     SDL_Surface **a[13] = {&s->main, &s->title, &s->cb, &s->num, &s->text, &s->pp, &s->ms, &s->vol, &s->bal, &s->pos, &s->sr, &s->eq, &s->pl};
     return a[i];
 }
 
-/* ---------- zip ---------- */
-typedef struct { char name[64]; unsigned char *d; int n; } ZEnt;
+/* ---------- the built-in skins, linked into the binary ---------- */
+#ifndef SKINPACK
+#define SKINPACK "build/skins.pack"
+#endif
+__asm__(".section .rodata\n.balign 16\n.global lm_skinpack\nlm_skinpack:\n.incbin \"" SKINPACK "\"\n.global lm_skinpack_end\nlm_skinpack_end:\n.byte 0\n.previous\n");
+extern const unsigned char lm_skinpack[], lm_skinpack_end[];
+typedef struct { char name[64]; const unsigned char *d; size_t n; } Builtin;
+static Builtin BI[64];
+static int NBI = -1;
 static uint32_t le32(const unsigned char *b) { return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24; }
 static uint16_t le16(const unsigned char *b) { return b[0] | b[1] << 8; }
+static void pack_init(void) {
+    if (NBI >= 0) return;
+    NBI = 0; const unsigned char *p = lm_skinpack, *e = lm_skinpack_end;
+    if (e - p < 8 || memcmp(p, "LMSP", 4)) return;
+    int n = (int)le32(p + 4); p += 8;
+    for (int i = 0; i < n && NBI < 64 && p + 6 <= e; i++) {
+        int nl = le16(p); if (p + 2 + nl + 4 > e) break;
+        snprintf(BI[NBI].name, sizeof BI[NBI].name, "%.*s", nl < 63 ? nl : 63, (const char *)p + 2); p += 2 + nl;
+        size_t dl = le32(p); p += 4; if (p + dl > e) break;
+        BI[NBI].d = p; BI[NBI].n = dl; p += dl; NBI++;
+    }
+}
+int skin_builtin_count(void) { pack_init(); return NBI; }
+const char *skin_builtin_name(int i) { pack_init(); return i >= 0 && i < NBI ? BI[i].name : ""; }
+static const Builtin *builtin(const char *name) { pack_init(); for (int i = 0; i < NBI; i++) if (!strcasecmp(BI[i].name, name)) return &BI[i]; return NULL; }
+
+/* ---------- zip ---------- */
+typedef struct { char name[64]; unsigned char *d; int n; } ZEnt;
 static int unzip(const unsigned char *b, size_t n, ZEnt *out, int max) {
     long e = -1;
     for (long i = (long)n - 22; i >= 0 && i >= (long)n - 65557; i--) if (le32(b + i) == 0x06054b50) { e = i; break; }
@@ -58,34 +84,80 @@ static SDL_Surface *load_img(const unsigned char *d, int n) {
     if (c) SDL_SetSurfaceBlendMode(c, SDL_BLENDMODE_NONE);
     return c;
 }
+/* ---------- scaling: area filter for HD sheets, Scale2x/3x for classic pixel art ---------- */
+static SDL_Surface *new_surf(int w, int h) { SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888); if (s) SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_NONE); return s; }
+#define PX(s, x, y) (((Uint32 *)((char *)(s)->pixels + (y) * (s)->pitch))[x])
+static SDL_Surface *resample(SDL_Surface *s, int W, int H) {
+    int sw = s->w, sh = s->h; float *t = malloc((size_t)W * sh * 4 * sizeof(float)); SDL_Surface *o = new_surf(W, H);
+    if (!t || !o) { free(t); if (o) SDL_FreeSurface(o); return NULL; }
+    double fx = (double)sw / W, fy = (double)sh / H;
+    for (int y = 0; y < sh; y++) for (int x = 0; x < W; x++) {
+        double a = x * fx, b = a + fx, acc[4] = {0}; int i1 = (int)ceil(b - 1e-9); if (i1 > sw) i1 = sw;
+        for (int i = (int)a; i < i1; i++) { double w = (b < i + 1 ? b : i + 1) - (a > i ? a : i); Uint32 p = PX(s, i, y); for (int c = 0; c < 4; c++) acc[c] += w * (p >> (c * 8) & 255); }
+        for (int c = 0; c < 4; c++) t[((size_t)y * W + x) * 4 + c] = (float)(acc[c] / fx);
+    }
+    for (int y = 0; y < H; y++) {
+        double a = y * fy, b = a + fy; int j1 = (int)ceil(b - 1e-9); if (j1 > sh) j1 = sh;
+        for (int x = 0; x < W; x++) {
+            double acc[4] = {0};
+            for (int j = (int)a; j < j1; j++) { double w = (b < j + 1 ? b : j + 1) - (a > j ? a : j); for (int c = 0; c < 4; c++) acc[c] += w * t[((size_t)j * W + x) * 4 + c]; }
+            Uint32 p = 0; for (int c = 0; c < 4; c++) { int v = (int)lround(acc[c] / fy); p |= (Uint32)(v < 0 ? 0 : v > 255 ? 255 : v) << (c * 8); }
+            PX(o, x, y) = p | 0xFF000000;
+        }
+    }
+    free(t); return o;
+}
+static SDL_Surface *scale2x(SDL_Surface *s) {
+    int w = s->w, h = s->h; SDL_Surface *o = new_surf(w * 2, h * 2); if (!o) return NULL;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        Uint32 P = PX(s, x, y), A = PX(s, x, y > 0 ? y - 1 : y), B = PX(s, x < w - 1 ? x + 1 : x, y), C = PX(s, x > 0 ? x - 1 : x, y), D = PX(s, x, y < h - 1 ? y + 1 : y);
+        PX(o, 2 * x, 2 * y) = C == A && C != D && A != B ? A : P;
+        PX(o, 2 * x + 1, 2 * y) = A == B && A != C && B != D ? B : P;
+        PX(o, 2 * x, 2 * y + 1) = D == C && D != B && C != A ? C : P;
+        PX(o, 2 * x + 1, 2 * y + 1) = B == D && B != A && D != C ? D : P;
+    }
+    return o;
+}
+static SDL_Surface *scale3x(SDL_Surface *s) {
+    int w = s->w, h = s->h; SDL_Surface *o = new_surf(w * 3, h * 3); if (!o) return NULL;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        int xl = x > 0 ? x - 1 : x, xr = x < w - 1 ? x + 1 : x, yu = y > 0 ? y - 1 : y, yd = y < h - 1 ? y + 1 : y;
+        Uint32 A = PX(s, xl, yu), B = PX(s, x, yu), C = PX(s, xr, yu), D = PX(s, xl, y), E = PX(s, x, y), F = PX(s, xr, y), G = PX(s, xl, yd), H = PX(s, x, yd), I = PX(s, xr, yd), r[9];
+        if (B != H && D != F) {
+            r[0] = D == B ? D : E; r[1] = (D == B && E != C) || (B == F && E != A) ? B : E; r[2] = B == F ? F : E;
+            r[3] = (D == B && E != G) || (D == H && E != A) ? D : E; r[4] = E; r[5] = (B == F && E != I) || (H == F && E != C) ? F : E;
+            r[6] = D == H ? D : E; r[7] = (D == H && E != I) || (H == F && E != G) ? H : E; r[8] = H == F ? F : E;
+        } else for (int k = 0; k < 9; k++) r[k] = E;
+        for (int k = 0; k < 9; k++) PX(o, 3 * x + k % 3, 3 * y + k / 3) = r[k];
+    }
+    return o;
+}
+/* turns a 1x sheet into the sheet drawn at zoom ZM; takes ownership of base */
+static SDL_Surface *zoom_sheet(SDL_Surface *base, const unsigned char *hd, int hdn) {
+    if (!SMOOTH) return base;
+    if (hd) {
+        SDL_Surface *h = load_img(hd, hdn); int f = h && base->w ? h->w / base->w : 0;
+        if (h && f >= 2 && h->w == base->w * f && h->h == base->h * f) {
+            SDL_Surface *o = f == ZM ? h : resample(h, base->w * ZM, base->h * ZM);
+            if (o) { if (o != h) SDL_FreeSurface(h); SDL_FreeSurface(base); return o; }
+        }
+        if (h) SDL_FreeSurface(h);
+    }
+    if (ZM <= 1) return base;
+    SDL_Surface *o = ZM == 3 ? scale3x(base) : scale2x(base);
+    if (o && ZM == 4) { SDL_Surface *o2 = scale2x(o); SDL_FreeSurface(o); o = o2; }
+    if (!o) return base;
+    SDL_FreeSurface(base); return o;
+}
+
 static Uint32 px_at(SDL_Surface *s, int x, int y) { if (!s || x >= s->w || y >= s->h) return 0xFF000000; return ((Uint32 *)((char *)s->pixels + y * s->pitch))[x] | 0xFF000000; }
 static bool hexcol(const char *v, Uint32 *out) {
     while (*v == ' ') v++; if (*v == '#') v++;
     unsigned r, g, b; if (sscanf(v, "%2x%2x%2x", &r, &g, &b) != 3) return false;
     *out = 0xFF000000 | r << 16 | g << 8 | b; return true;
 }
-static void skin_free(Skin *s) { for (int i = 0; i < 13; i++) if (s->owned[i] && *slot(s, i)) SDL_FreeSurface(*slot(s, i)); memset(s, 0, sizeof *s); }
-
-static bool load_into(Skin *s, const unsigned char *buf, size_t n, const char *name, const Skin *fb) {
-    ZEnt z[96]; int nz = unzip(buf, n, z, 96);
-    memset(s, 0, sizeof *s); snprintf(s->name, sizeof s->name, "%s", name);
-    char fn[64]; int got = 0;
-    for (int i = 0; i < 13; i++) {
-        SDL_Surface *img = NULL;
-        snprintf(fn, sizeof fn, "%s.bmp", SHEETS[i]); ZEnt *e = zfind(z, nz, fn);
-        if (!e) { snprintf(fn, sizeof fn, "%s.png", SHEETS[i]); e = zfind(z, nz, fn); }
-        if (!e && i == 3) { e = zfind(z, nz, "nums_ex.bmp"); if (e) s->numex = true; }
-        if (!e && i == 8) e = zfind(z, nz, "volume.bmp");
-        if (e) img = load_img(e->d, e->n);
-        if (img) { *slot(s, i) = img; s->owned[i] = true; got++; }
-        else if (fb) { *slot(s, i) = *slot((Skin *)fb, i); if (i == 3) s->numex = fb->numex; }
-    }
-    if (fb) { memcpy(s->vis, fb->vis, sizeof s->vis); s->pl_normal = fb->pl_normal; s->pl_current = fb->pl_current; s->pl_bg = fb->pl_bg; s->pl_sel = fb->pl_sel; }
-    else {
-        static const char *dv[24] = {"000000", "182129", "ef3110", "ce2910", "d65a00", "d66600", "d67300", "c67b08", "dea518", "d6b521", "bdde29", "94de21", "29ce10", "32be10", "39b510", "319c08", "299400", "188408", "ffffff", "d6d6de", "b5bdbd", "a0aaaf", "949ca5", "969696"};
-        for (int i = 0; i < 24; i++) hexcol(dv[i], &s->vis[i]);
-        s->pl_normal = 0xFF00FF00; s->pl_current = 0xFFFFFFFF; s->pl_bg = 0xFF000000; s->pl_sel = 0xFF0000C6;
-    }
+static void skin_free(Skin *s) { for (int i = 0; i < 13; i++) if (*slot(s, i)) SDL_FreeSurface(*slot(s, i)); memset(s, 0, sizeof *s); }
+static void parse_texts(Skin *s, ZEnt *z, int nz) {
     ZEnt *vc = zfind(z, nz, "viscolor.txt");
     if (vc) {
         int k = 0; const char *p = (const char *)vc->d;
@@ -103,35 +175,70 @@ static bool load_into(Skin *s, const unsigned char *buf, size_t n, const char *n
             p = strchr(p, '\n'); if (p) p++;
         }
     }
-    for (int y = 0; y < 19; y++) s->eqline[y] = s->eq && s->eq->h > 312 ? px_at(s->eq, 115, 294 + y) : s->vis[2 + y * 15 / 18];
+}
+static ZEnt *find_sheet(ZEnt *z, int nz, int i, bool *numex, ZEnt **hd) {
+    char fn[64]; ZEnt *e;
+    snprintf(fn, sizeof fn, "%s.bmp", SHEETS[i]); e = zfind(z, nz, fn);
+    if (!e) { snprintf(fn, sizeof fn, "%s.png", SHEETS[i]); e = zfind(z, nz, fn); }
+    if (!e && i == 3) { e = zfind(z, nz, "nums_ex.bmp"); if (e) *numex = true; }
+    if (!e && i == 8) e = zfind(z, nz, "volume.bmp");
+    snprintf(fn, sizeof fn, "%s@4x.png", SHEETS[i]); *hd = e && !*numex ? zfind(z, nz, fn) : NULL;
+    return e;
+}
+/* returns a bitmask of the sheets the skin itself has; missing ones come from Retro Classic */
+static int load_into(Skin *s, const unsigned char *buf, size_t n, const char *name) {
+    ZEnt z[96], fz[96]; int nz = unzip(buf, n, z, 96), nf = 0;
+    const Builtin *fb = builtin("Retro Classic");
+    memset(s, 0, sizeof *s); snprintf(s->name, sizeof s->name, "%s", name);
+    static const char *dv[24] = {"000000", "182129", "ef3110", "ce2910", "d65a00", "d66600", "d67300", "c67b08", "dea518", "d6b521", "bdde29", "94de21", "29ce10", "32be10", "39b510", "319c08", "299400", "188408", "ffffff", "d6d6de", "b5bdbd", "a0aaaf", "949ca5", "969696"};
+    for (int i = 0; i < 24; i++) hexcol(dv[i], &s->vis[i]);
+    s->pl_normal = 0xFF00FF00; s->pl_current = 0xFFFFFFFF; s->pl_bg = 0xFF000000; s->pl_sel = 0xFF0000C6;
+    int have = 0;
+    for (int i = 0; i < 13; i++) { bool nx = false; ZEnt *h; if (find_sheet(z, nz, i, &nx, &h)) have |= 1 << i; }
+    if ((have & 0x1FFF) != 0x1FFF && fb && fb->d != buf) { nf = unzip(fb->d, fb->n, fz, 96); if (!zfind(z, nz, "viscolor.txt") || !zfind(z, nz, "pledit.txt")) parse_texts(s, fz, nf); }
+    parse_texts(s, z, nz);
+    for (int i = 0; i < 13; i++) {
+        bool nx = false; ZEnt *hd = NULL, *e = find_sheet(z, nz, i, &nx, &hd); SDL_Surface *img = e ? load_img(e->d, e->n) : NULL;
+        if (!img && nf) { nx = false; e = find_sheet(fz, nf, i, &nx, &hd); img = e ? load_img(e->d, e->n) : NULL; }
+        if (!img) continue;
+        if (i == 3) s->numex = nx;
+        if (i == 11) for (int y = 0; y < 19; y++) s->eqline[y] = img->h > 312 ? px_at(img, 115, 294 + y) : s->vis[2 + y * 15 / 18];
+        *slot(s, i) = zoom_sheet(img, hd ? hd->d : NULL, hd ? hd->n : 0);
+    }
+    if (!s->eq) for (int y = 0; y < 19; y++) s->eqline[y] = s->vis[2 + y * 15 / 18];
     for (int i = 0; i < nz; i++) free(z[i].d);
-    return got > 0;
+    for (int i = 0; i < nf; i++) free(fz[i].d);
+    malloc_trim(0);
+    return have;
 }
-bool skin_load_default(void) {
-    if (!DEF.main && !load_into(&DEF, DEFAULT_WSZ, sizeof DEFAULT_WSZ, "Retro Classic", NULL)) return false;
-    skin_free(&SK); SK = DEF; memset(SK.owned, 0, sizeof SK.owned);
-    return true;
+bool skin_load_builtin(const char *name) {
+    const Builtin *b = builtin(name); if (!b) return false;
+    Skin t; int have = load_into(&t, b->d, b->n, b->name);
+    if (!(have & 1)) { skin_free(&t); return false; }
+    skin_free(&SK); SK = t; return true;
 }
+bool skin_load_default(void) { return skin_load_builtin("Retro Classic") || (NBI > 0 && skin_load_builtin(BI[0].name)); }
 bool skin_load_file(const char *path) {
     FILE *f = fopen(path, "rb"); if (!f) return false;
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
     if (n <= 0 || n > (64 << 20)) { fclose(f); return false; }
     unsigned char *b = malloc(n); size_t r = fread(b, 1, n, f); fclose(f);
     char nm[256]; snprintf(nm, sizeof nm, "%s", base_name(path)); char *e = strrchr(nm, '.'); if (e) *e = 0;
-    Skin t; bool ok = r == (size_t)n && load_into(&t, b, n, nm, &DEF);
+    Skin t; int have = r == (size_t)n ? load_into(&t, b, n, nm) : 0;
     free(b);
-    if (!ok || !t.owned[0]) { skin_free(&t); return false; }
+    if (!(have & 1)) { skin_free(&t); return false; }
     skin_free(&SK); SK = t; return true;
 }
 
-/* ---------- drawing helpers ---------- */
+/* ---------- drawing helpers: coordinates are skin pixels, multiplied by ZM ---------- */
 void blit(SDL_Surface *src, int sx, int sy, int w, int h, SDL_Surface *dst, int dx, int dy) {
     if (!src || w <= 0 || h <= 0) return;
-    SDL_Rect s = {sx, sy, w, h}, d = {dx, dy, w, h}; SDL_BlitSurface(src, &s, dst, &d);
+    SDL_Rect s = {sx * ZM, sy * ZM, w * ZM, h * ZM}, d = {dx * ZM, dy * ZM, w * ZM, h * ZM}; SDL_BlitSurface(src, &s, dst, &d);
 }
 void tile_h(SDL_Surface *src, int sx, int sy, int w, int h, SDL_Surface *dst, int dx, int dy, int dw) { for (int x = 0; x < dw; x += w) blit(src, sx, sy, w < dw - x ? w : dw - x, h, dst, dx + x, dy); }
 void tile_v(SDL_Surface *src, int sx, int sy, int w, int h, SDL_Surface *dst, int dx, int dy, int dh) { for (int y = 0; y < dh; y += h) blit(src, sx, sy, w, h < dh - y ? h : dh - y, dst, dx, dy + y); }
-void fill(SDL_Surface *dst, int x, int y, int w, int h, Uint32 c) { SDL_Rect r = {x, y, w, h}; SDL_FillRect(dst, &r, c); }
+void fill(SDL_Surface *dst, int x, int y, int w, int h, Uint32 c) { SDL_Rect r = {x * ZM, y * ZM, w * ZM, h * ZM}; SDL_FillRect(dst, &r, c); }
+void fill_px(SDL_Surface *dst, int x, int y, int w, int h, Uint32 c) { SDL_Rect r = {x, y, w, h}; SDL_FillRect(dst, &r, c); }
 
 /* ---------- the skin's 5x6 pixel font ---------- */
 static const char *ROW0 = "abcdefghijklmnopqrstuvwxyz\"@";
@@ -244,9 +351,9 @@ static void draw_glyph(SDL_Surface *d, Gl *g, int x, int y, Uint32 col) {
 int ttf_draw(SDL_Surface *d, int x, int y, const char *s, Uint32 col, int px, int maxw) {
     if (!ttf_ok) { /* fallback: the skin font, scaled */
         int k = px / 6 < 1 ? 1 : px / 6; char b[1024]; translit(s, b, sizeof b);
-        SDL_Surface *t = SDL_CreateRGBSurfaceWithFormat(0, (int)strlen(b) * 5 + 1, 6, 32, SDL_PIXELFORMAT_ARGB8888);
+        SDL_Surface *t = SDL_CreateRGBSurfaceWithFormat(0, ((int)strlen(b) * 5 + 1) * ZM, 6 * ZM, 32, SDL_PIXELFORMAT_ARGB8888);
         skin_text(t, 0, 0, s, maxw > 0 ? maxw / k : 0);
-        SDL_Rect dr = {x, y + (px - 6 * k) / 2, t->w * k, 6 * k}; SDL_BlitScaled(t, NULL, d, &dr); SDL_FreeSurface(t);
+        SDL_Rect dr = {x, y + (px - 6 * k) / 2, t->w / ZM * k, 6 * k}; SDL_BlitScaled(t, NULL, d, &dr); SDL_FreeSurface(t);
         return (int)strlen(b) * 5 * k;
     }
     int asc, desc, gap; stbtt_GetFontVMetrics(&F, &asc, &desc, &gap);

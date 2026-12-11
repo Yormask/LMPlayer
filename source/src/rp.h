@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define RP_VERSION "1.0"
+#define RP_VERSION "1.1"
 #define MAXP 4096
 
 /* ---------- utils (media.c) ---------- */
@@ -66,7 +66,7 @@ bool m3u_save(const char *file, const TrackList *l);
 /* ---------- settings ---------- */
 typedef struct {
     char skin[MAXP];
-    int scale, vol, eq_on, show_eq, show_pl, show_lib, shuffle, repeat, remain, ontop, vismode, qpos, x, y, mini;
+    int scale, look, mediakeys, vol, eq_on, show_eq, show_pl, show_lib, shuffle, repeat, remain, ontop, vismode, qpos, x, y, mini;
     float bal, pre, eq[10];
     char music[MAXP];
 } Settings;
@@ -87,6 +87,7 @@ bool audio_take_ended(void);
 double audio_pos(void);
 double audio_len(void);
 void audio_seek(double sec);
+int audio_seek_serial(void);
 void audio_set_volume(int v);
 void audio_set_balance(float b);
 void audio_set_eq(bool on, float pre, const float *bands);
@@ -97,15 +98,20 @@ void audio_samples(float *out, int n);
 /* ---------- skin (skin.c) ---------- */
 typedef struct {
     SDL_Surface *main, *title, *cb, *num, *text, *pp, *ms, *vol, *bal, *pos, *sr, *eq, *pl;
-    bool owned[13];
     bool numex;
     Uint32 vis[24], eqline[19];
     Uint32 pl_normal, pl_current, pl_bg, pl_sel;
     char name[256];
 } Skin;
 extern Skin SK;
+extern int ZM;      /* drawing zoom: 1 in the pixel look, the window scale in the smooth look */
+extern bool SMOOTH; /* smooth look: HD sheets for built-in skins, Scale2x/3x for classic ones */
+int skin_builtin_count(void);
+const char *skin_builtin_name(int i);
+bool skin_load_builtin(const char *name);
 bool skin_load_default(void);
 bool skin_load_file(const char *path);
+void fill_px(SDL_Surface *dst, int x, int y, int w, int h, Uint32 c);
 void skin_text(SDL_Surface *dst, int x, int y, const char *utf8, int maxw);
 int skin_text_w(const char *utf8);
 void blit(SDL_Surface *src, int sx, int sy, int w, int h, SDL_Surface *dst, int dx, int dy);
@@ -115,3 +121,15 @@ void fill(SDL_Surface *dst, int x, int y, int w, int h, Uint32 c);
 bool ttf_init(void);
 int ttf_draw(SDL_Surface *dst, int x, int y, const char *utf8, Uint32 color, int px, int maxw);
 int ttf_width(const char *utf8, int px);
+
+/* ---------- media keys and MPRIS (mkeys.c) ---------- */
+enum { MK_PLAYPAUSE = 1, MK_PLAY, MK_PAUSE, MK_STOP, MK_NEXT, MK_PREV, MK_SEEK_REL, MK_SEEK_ABS, MK_VOLUME, MK_VOL_STEP, MK_MUTE, MK_SHUFFLE, MK_LOOP, MK_RAISE, MK_QUIT, MK_OPEN };
+typedef struct { int status; /* 0 stopped, 1 playing, 2 paused */ int index, count, vol, shuffle, repeat; double pos, len; const Track *t; } NowPlaying;
+void app_now_playing(NowPlaying *np);                   /* main.c */
+void app_media_cmd(int cmd, double arg, const char *s); /* main.c */
+extern Uint32 MK_EVENT;                                  /* SDL event: code 1 = D-Bus has data, code 2 = global key (data1 = command) */
+void mkeys_init(bool grab_keys);
+void mkeys_poll(bool from_wake);
+void mkeys_update(void);
+void mkeys_shutdown(void);
+const char *mkeys_status(void);

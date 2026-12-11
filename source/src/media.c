@@ -453,7 +453,7 @@ bool pls_rename(int i, const char *name) {
 }
 
 /* ---------- settings ---------- */
-Settings ST = {.scale = 0, .vol = 80, .eq_on = 1, .show_eq = 1, .show_pl = 1, .show_lib = 1, .x = -1, .y = -1};
+Settings ST = {.scale = 0, .look = 1, .mediakeys = 1, .vol = 80, .eq_on = 1, .show_eq = 1, .show_pl = 1, .show_lib = 1, .x = -1, .y = -1};
 void settings_load(void) {
     char p[MAXP]; snprintf(p, sizeof p, "%s/settings.ini", cfg_dir());
     const char *h = getenv("HOME"); if (h) { snprintf(ST.music, sizeof ST.music, "%s/Music", h); if (!is_dir(ST.music)) ST.music[0] = 0; }
@@ -481,6 +481,8 @@ void settings_load(void) {
         else if (!strcmp(k, "x")) ST.x = atoi(v);
         else if (!strcmp(k, "y")) ST.y = atoi(v);
         else if (!strcmp(k, "mini")) ST.mini = atoi(v);
+        else if (!strcmp(k, "look")) ST.look = !strcmp(v, "pixel") ? 0 : 1;
+        else if (!strcmp(k, "grab_media_keys")) ST.mediakeys = atoi(v);
     }
     fclose(f);
 }
@@ -488,7 +490,7 @@ void settings_save(void) {
     char p[MAXP]; snprintf(p, sizeof p, "%s/settings.ini", cfg_dir()); FILE *f = fopen(p, "w"); if (!f) return;
     fprintf(f, "skin=%s\nmusic=%s\nscale=%d\nvolume=%d\nbalance=%.2f\neq_on=%d\npreamp=%.1f\neq=", ST.skin, ST.music, ST.scale, ST.vol, ST.bal, ST.eq_on, ST.pre);
     for (int i = 0; i < 10; i++) fprintf(f, "%s%.1f", i ? "," : "", ST.eq[i]);
-    fprintf(f, "\nshow_eq=%d\nshow_pl=%d\nshow_lib=%d\nshuffle=%d\nrepeat=%d\nremain=%d\nontop=%d\nvismode=%d\nqueue_pos=%d\nx=%d\ny=%d\nmini=%d\n",
-            ST.show_eq, ST.show_pl, ST.show_lib, ST.shuffle, ST.repeat, ST.remain, ST.ontop, ST.vismode, ST.qpos, ST.x, ST.y, ST.mini);
+    fprintf(f, "\nshow_eq=%d\nshow_pl=%d\nshow_lib=%d\nshuffle=%d\nrepeat=%d\nremain=%d\nontop=%d\nvismode=%d\nqueue_pos=%d\nx=%d\ny=%d\nmini=%d\nlook=%s\ngrab_media_keys=%d\n",
+            ST.show_eq, ST.show_pl, ST.show_lib, ST.shuffle, ST.repeat, ST.remain, ST.ontop, ST.vismode, ST.qpos, ST.x, ST.y, ST.mini, ST.look ? "smooth" : "pixel", ST.mediakeys);
     fclose(f);
 }

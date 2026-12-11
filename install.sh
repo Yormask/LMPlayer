@@ -10,8 +10,7 @@ rm -f "$BIN/retroplayer" "$DATA/applications/retroplayer.desktop" "$DATA/icons/h
 if [ -d "$DATA/retroplayer" ] && [ ! -d "$DATA/lmplayer" ]; then mv "$DATA/retroplayer" "$DATA/lmplayer"; fi
 
 mkdir -p "$BIN" "$DATA/lmplayer/skins" "$DATA/applications" "$DATA/icons/hicolor/256x256/apps"
-install -m 755 "$D/lmplayer" "$BIN/lmplayer"
-cp "$D"/skins/*.wsz "$DATA/lmplayer/skins/"
+install -m 755 "$D/lmplayer" "$BIN/lmplayer"   # the built-in skins are inside the program
 install -m 644 "$D/lmplayer.png" "$DATA/icons/hicolor/256x256/apps/lmplayer.png"
 
 cat > "$DATA/applications/lmplayer.desktop" <<EOF
@@ -20,6 +19,7 @@ Type=Application
 Name=LMPlayer
 GenericName=Music Player
 Comment=Tiny skinnable music player with a music library and playlists
+Keywords=music;player;audio;mp3;flac;playlist;skins;
 Exec="$BIN/lmplayer" %F
 Icon=lmplayer
 Terminal=false

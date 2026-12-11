@@ -149,8 +149,11 @@ int audio_rate(void) { return dev_ok ? (int)dev.sampleRate : 48000; }
 int audio_channels(void) { return 2; }
 double audio_pos(void) { return (double)cursor / audio_rate(); }
 double audio_len(void) { return (double)length / audio_rate(); }
+static volatile int seeks;
+int audio_seek_serial(void) { return seeks; }
 void audio_seek(double sec) {
     if (cur < 0) return;
+    seeks++;
     if (sec < 0) sec = 0;
     ma_uint64 f = (ma_uint64)(sec * audio_rate());
     if (length && f >= length) f = length - 1;
