@@ -321,9 +321,22 @@ def make_numbers(P):
 
 
 def make_text(P):
-    img = Cv(155, 18, P['lcd_bg'])
+    """The 5x6 letter cells used by the small displays. Each letter is clipped to its own cell, and letters
+    that would not fit (accents above capitals: Å Ö Ä) are scaled down, so nothing reaches into a neighbour."""
+    img = Cv(155, 18, P['lcd_bg']); c = img.c
     for r, row in enumerate((ROW0, ROW1, ROW2)):
-        for i, ch in enumerate(row): img.text(i * 5 - .2, r * 6 + .1, ch, P['lcd_fg'], box=4.4, font=MONO, cap=4.8)
+        for i, ch in enumerate(row):
+            x0, y0 = i * 5, r * 6; base = y0 + 4.9
+            c.save(); c.rectangle(x0, y0, 5, 6); c.clip()
+            c.select_font_face(MONO, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD); c.set_font_size(4.8 / CAP)
+            xb, yb, w, h, xa, _ = c.text_extents(ch)
+            sc = 1.0
+            if yb < -4.75: sc = min(sc, 4.75 / -yb)          # ink above the cell top
+            if yb + h > 1.0: sc = min(sc, 1.0 / (yb + h))     # ink below the cell bottom
+            if xa * sc > 4.6: sc = min(sc, 4.6 / xa)
+            c.translate(x0 - .2 + (4.4 - xa * sc) / 2, base); c.scale(sc, sc)
+            img.src(P['lcd_fg']); c.move_to(0, 0); c.show_text(ch)
+            c.restore()
     return img
 
 

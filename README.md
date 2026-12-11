@@ -1,4 +1,4 @@
-# LMPlayer 1.2.4 (Linux)
+# LMPlayer 1.2.5 (Linux)
 
 A tiny skinnable music player in the style of the 2000s desktop jukeboxes. It's one
 11 MB program (all 38 skins are inside it) that uses about 15–30 MB of RAM: no browser, no Electron.
@@ -129,6 +129,11 @@ See `source/Makefile` (needs a C compiler and SDL2 development files):
 The built-in skins are in `source/skins.pack`. `source/tools/` has the scripts that draw them
 (Python 3 with Pillow and cairocffi): `gen_hd.py` writes each skin's pixel-art and high-resolution sheets,
 `mkpack.py` bundles them.
+
+## What's new in 1.2.5
+
+* Fixed small dots that appeared under the digits 0, 1 and 2 in the small displays (song title, playlist times)
+  with the smooth look. They were the accents of Å, Ö and Ä reaching into the digits next to them in the skins' letter art.
 
 ## What's new in 1.2.4
 
