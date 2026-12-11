@@ -12,7 +12,7 @@ import cairocffi as cairo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gen_skins as G1
-from gen_skins import mix, lighten, darken, C, twidth, SKINS, ROW0, ROW1, ROW2, DIG
+from gen_skins import mix, lighten, darken, C, twidth, SKINS, ROW0, ROW1, ROW2, DIG, stops_at, star_list, wave_rows, swoosh_edges
 
 K = 4            # HD factor
 HAIR = 0.5       # hairline, in skin pixels (1 screen pixel at 2x)
@@ -68,10 +68,10 @@ class Cv:
         self.poly_path(pts); self.src(col, a); self.c.fill()
     def circle(self, cx, cy, r, col, a=1.0):
         self.c.arc(cx, cy, r, 0, 2 * math.pi); self.src(col, a); self.c.fill()
-    def line(self, pts, col, w=1.0, cap=cairo.LINE_CAP_ROUND):
+    def line(self, pts, col, w=1.0, cap=cairo.LINE_CAP_ROUND, a=1.0):
         c = self.c; c.move_to(*pts[0])
         for q in pts[1:]: c.line_to(*q)
-        c.set_line_width(w); c.set_line_cap(cap); c.set_line_join(cairo.LINE_JOIN_ROUND); self.src(col); c.stroke()
+        c.set_line_width(w); c.set_line_cap(cap); c.set_line_join(cairo.LINE_JOIN_ROUND); self.src(col, a); c.stroke()
     def paste(self, o, x, y):
         c = self.c; c.save(); c.identity_matrix(); c.set_source_surface(o.s, x * K, y * K)
         c.rectangle(x * K, y * K, o.w * K, o.h * K); c.fill(); c.restore()
@@ -80,13 +80,16 @@ class Cv:
     def getpixel(self, x, y):
         self.s.flush(); d = self.s.get_data(); i = int((y + .5) * K) * self.s.get_stride() + int((x + .5) * K) * 4
         b = bytes(d[i:i + 3]); return (b[2], b[1], b[0])
-    def text(self, x, y, s, col, box=None, font=SANS, cap=5.0, track=0.0, a=1.0):
-        """Text where gen_skins.ptext puts its 4x5 letters: top-left (x, y), centred in box (default: the pixel text's width)."""
-        s = s.upper(); c = self.c
-        c.select_font_face(font, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD); c.set_font_size(cap / CAP)
+    def text(self, x, y, s, col, box=None, font=SANS, cap=5.0, track=0.0, a=1.0, lower=False):
+        """Text where gen_skins.ptext puts its 4x5 letters: top-left (x, y), centred in box (default: the pixel text's width).
+        lower: keep lowercase, in a lighter weight (for the Lowercase skin)."""
+        target_w = twidth(s.upper()); s = s.lower() if lower else s.upper(); c = self.c
+        c.select_font_face('DejaVu Sans' if lower else font, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL if lower else cairo.FONT_WEIGHT_BOLD)
+        c.set_font_size((cap * 1.25 if lower else cap) / CAP)
         adv = [c.text_extents(ch)[4] for ch in s]
         total = sum(adv) + track * (len(s) - 1)
-        target = twidth(s) if box is None else box
+        target = target_w if box is None else box
+        if lower: y += cap * .25
         sx = min(1.0, (target + .8) / total) if total > 0 else 1.0
         c.save(); c.translate(x + (target - total * sx) / 2, y + cap); c.scale(sx, 1); self.src(col, a)
         px = 0.0
@@ -100,10 +103,11 @@ class Cv:
 # ---------- surfaces ----------
 def body(P, w, h, oy=0, total=116):
     img = Cv(w, h); c = img.c; st = P.get('body', 'plain'); f0, f1 = C(P['frame'][0]), C(P['frame'][1])
+    stops = P.get('frame_stops') or [(0, f0), (1, f1)]
     def grad(light=0.0):
-        a, b = (lighten(f0, light), lighten(f1, light)) if light else (f0, f1)
         g = cairo.LinearGradient(0, -oy + .5, 0, total - 1 - oy + .5)
-        g.add_color_stop_rgb(0, *rgb(a)); g.add_color_stop_rgb(1, *rgb(b)); return g
+        for pos, col in stops: g.add_color_stop_rgb(pos, *rgb(lighten(col, light) if light else col))
+        return g
     c.rectangle(0, 0, w, h); c.set_source(grad()); c.fill()
     if st == 'gloss':
         yb = math.ceil(total * .45) - oy
@@ -130,9 +134,36 @@ def body(P, w, h, oy=0, total=116):
                 a = period * m - oy
                 pts = [(a + 1, 0), (a + 1 + band, 0), (a + band - h, h + 1), (a - h, h + 1)]
                 if st == 'hazard': img.poly(pts, P.get('hazard', '#000000'))
+                elif P.get('stripe_dark'): img.poly(pts, (0, 0, 0), .035)
                 else: img.poly(pts, (255, 255, 255), .07)
             c.restore()
+    if st == 'stars':
+        for x, y, col, big in star_list(w, h, oy):
+            if big:
+                img.line([(x - 1.3, y + .5), (x + 2.3, y + .5)], col, .35); img.line([(x + .5, y - 1.3), (x + .5, y + 2.3)], col, .35)
+            img.circle(x + .5, y + .5, .55 if big else .4, col)
     return img
+
+
+def deco(img, P):
+    """Decorations over the full-window backgrounds (main and equalizer), same geometry as the pixel version."""
+    d = P.get('deco'); c = img.c; w, h = img.w, img.h
+    if d == 'waves':
+        xs = [i / 4 for i in range(w * 4 + 1)]
+        for k in range(3):
+            top = [(x, wave_rows(x)[k][0] - wave_rows(x)[k][1]) for x in xs]; bot = [(x, wave_rows(x)[k][0] + wave_rows(x)[k][1] + 1) for x in xs]
+            img.poly(top + bot[::-1], (255, 255, 255), .10 if k == 0 else .07)
+            for edge in (top, bot): img.line(edge, (255, 255, 255), .5, cairo.LINE_CAP_BUTT, .45)
+    elif d == 'swoosh':
+        xs = [i / 2 for i in range(w * 2 + 1)]
+        top = [(x, swoosh_edges(x)[0]) for x in xs]; bot = [(x, swoosh_edges(x)[1] + 1) for x in xs]
+        g = cairo.LinearGradient(0, 0, w, 0); g.add_color_stop_rgba(0, *rgb(P['acc'][0]), .75); g.add_color_stop_rgba(1, *rgb(P['acc'][1]), .75)
+        img.poly_path(top + bot[::-1]); c.set_source(g); c.fill()
+    elif d == 'aurora':
+        for (bx, by, r, col, a) in P['aurora']:
+            g = cairo.RadialGradient(bx + .5, by + .5, 0, bx + .5, by + .5, r)
+            for k in range(9): t = k / 8; g.add_color_stop_rgba(t, *rgb(col), a * (1 - t) ** 2)
+            c.rectangle(0, 0, w, h); c.set_source(g); c.fill()
 
 
 def body_color(P, y, total=116):
@@ -144,8 +175,15 @@ def button(P, w, h, pressed=False, on=False):
     if on and P.get('btn_on'): b0, b1 = P['btn_on']
     if pressed: b0, b1 = darken(b1, .08), darken(b0, .15)
     img.paste(body(P, w, h, 88), 0, 0)
-    if shape == 'flat':
-        img.rrect_path(0, 0, w, h, 4); img.src(b1 if pressed else b0); c.fill()
+    if shape == 'outline':
+        r = min(w, h) / 2
+        if on or pressed:
+            g = cairo.LinearGradient(0, 0, w, 0) if on else cairo.LinearGradient(0, 0, 0, h)
+            g.add_color_stop_rgb(0, *rgb(b0)); g.add_color_stop_rgb(1, *rgb(b1)); img.rrect_path(0, 0, w, h, r); c.set_source(g); c.fill()
+        img.rrect_path(.5, .5, w - 1, h - 1, r - .5); c.set_line_width(EDGE); img.src(P['btn_edge']); c.stroke()
+        return img
+    if shape in ('flat', 'pill'):
+        img.rrect_path(0, 0, w, h, 4 if shape == 'flat' else min(w, h) / 2); img.src(b1 if pressed else b0); c.fill()
         return img
     if shape == 'cut':
         k = min(5, h // 3); pts = [(k, 0), (w, 0), (w, h - k), (w - k, h), (0, h), (0, k)]
@@ -183,12 +221,15 @@ def icon(img, kind, X, Y, col, s=1.0):
 
 
 # ---------- sprite sheets (same layout as gen_skins.py) ----------
-def make_titlebar(P):
-    img = Cv(344, 87, (0, 0, 0))
-    def bar(sel, label):
-        t = Cv(275, 14); st = P.get('title_style', 'gradient'); t0, t1 = P['title']
+def title_bar(P, sel, label):
+        t = Cv(275, 14); st = P.get('title_style', 'gradient'); t0, t1 = P['title']; low = P.get('lower', False)
         if not sel: t0, t1 = mix(t0, P['frame'][0], .55), mix(t1, P['frame'][0], .55)
-        if st == 'ribbed':
+        if st == 'hgrad':
+            hs = P['title_hstops']; g = cairo.LinearGradient(0, 0, 275, 0)
+            for i, col in enumerate(hs): g.add_color_stop_rgb(i / max(1, len(hs) - 1), *rgb(col if sel else mix(col, P['frame'][0], .55)))
+            t.c.rectangle(0, 0, 275, 14); t.c.set_source(g); t.c.fill()
+            t.vgrad((0, 0, 274, 6), (255, 255, 255), (255, 255, 255), .18 if sel else .08)
+        elif st == 'ribbed':
             t.paste(body(P, 275, 14), 0, 0)
             for y in range(3, 12, 2): t.frect(6, y, 263, .5, t0); t.frect(6, y + .5, 263, .5, mix(t0, t1, .5)); t.frect(6, y + 1, 263, 1, t1)
         elif st == 'gloss':
@@ -208,9 +249,12 @@ def make_titlebar(P):
         fg = P['title_fg'] if sel else mix(P['title_fg'], t0, .45)
         if st == 'glitch' and sel:
             t.text(x - 1, 4.5, label, P.get('glitch_a', '#00f0ff'), track=.5); t.text(x + 1, 4.5, label, P.get('glitch_b', '#ff2bd6'), track=.5)
-        if P.get('title_shadow'): t.text(x + .5, 5, label, P['title_shadow'], track=.5)
-        t.text(x, 4.5, label, fg, track=.5)
+        if P.get('title_shadow'): t.text(x + .5, 5, label, P['title_shadow'], track=.5, lower=low)
+        t.text(x, 4.5, label, fg, track=.5, lower=low)
         return t
+def make_titlebar(P):
+    img = Cv(344, 87, (0, 0, 0))
+    def bar(sel, label): return title_bar(P, sel, label)
     lab = P.get('title_text', 'LMPLAYER')
     sel, uns = bar(True, lab), bar(False, lab)
     for y in (0, 29, 57): img.paste(sel, 27, y)
@@ -234,7 +278,7 @@ def make_titlebar(P):
 
 
 def make_main(P):
-    img = body(P, 275, 116)
+    img = body(P, 275, 116); deco(img, P)
     img.bevel((0, 0, 274, 115), P['hi'], P['lo'], EDGE)
     img.recess((20, 22, 104, 62), P, P['lcd_bg'])
     img.circle(73, 31, .95, P['lcd_fg']); img.circle(73, 36, .95, P['lcd_fg'])
@@ -244,7 +288,7 @@ def make_main(P):
     img.text(130, 43, 'KBPS', lc); img.text(171, 43, 'KHZ', lc)
     lg = P['acc']
     img.circle(260, 98, 6, P['lo']); img.circle(260, 98, 6 - HAIR, lg[0]); img.circle(260, 98, 3, lg[1]); img.circle(260, 98, .7, P['lo'])
-    if P.get('tag'): img.text(250 - twidth(P['tag']), 108, P['tag'], mix(lc, P['frame'][1], .45))
+    if P.get('tag'): img.text(250 - twidth(P['tag']), 108, P['tag'], mix(lc, P['frame'][1], .45), lower=P.get('lower', False))
     return img
 
 
@@ -358,7 +402,7 @@ def make_shufrep(P):
 
 def make_eqmain(P, tb):
     img = Cv(275, 315, P['frame'][1])
-    bg = body(P, 275, 116); bg.bevel((0, 0, 274, 115), P['hi'], P['lo'], EDGE); lc = P.get('label_c', P['label'])
+    bg = body(P, 275, 116); deco(bg, P); bg.bevel((0, 0, 274, 115), P['hi'], P['lo'], EDGE); lc = P.get('label_c', P['label'])
     bg.recess((85, 16, 199, 36), P, P['lcd_bg'])
     for x in [21] + [78 + 18 * i for i in range(10)]: bg.recess((x - 1, 37, x + 14, 101), P)
     bg.text(15, 105, 'PREAMP', lc)
@@ -367,9 +411,11 @@ def make_eqmain(P, tb):
     img.paste(bg, 0, 0)
     lab = P.get('eq_label', 'EQUALIZER')
     t = tb.crop(27, 0, 302, 14); u = tb.crop(27, 15, 302, 29)
-    for im, sel in ((t, True), (u, False)):
-        cx = (275 - twidth(P.get('title_text', 'LMPLAYER'))) // 2; im.rect(cx - 3, 3, 275 - cx + 2, 10, im.getpixel(2, 7))
-        im.text((275 - twidth(lab)) // 2, 4.5, lab, P['title_fg'] if sel else mix(P['title_fg'], P['title'][0], .45), track=.5)
+    if P.get('title_style') == 'hgrad': t, u = title_bar(P, True, lab), title_bar(P, False, lab)
+    else:
+        for im, sel in ((t, True), (u, False)):
+            cx = (275 - twidth(P.get('title_text', 'LMPLAYER'))) // 2; im.rect(cx - 3, 3, 275 - cx + 2, 10, im.getpixel(2, 7))
+            im.text((275 - twidth(lab)) // 2, 4.5, lab, P['title_fg'] if sel else mix(P['title_fg'], P['title'][0], .45), track=.5, lower=P.get('lower', False))
     img.paste(t, 0, 134); img.paste(u, 0, 149)
     img.paste(tb.crop(18, 0, 27, 9), 0, 116); img.paste(tb.crop(18, 9, 27, 18), 0, 125)
     for (x, on, pr) in ((10, 0, 0), (128, 0, 1), (69, 1, 0), (187, 1, 1)): img.paste(led_button(P, 26, 12, 'ON', on, pr), x, 119)
@@ -411,7 +457,7 @@ def make_pledit(P, tb):
         if kind == 'title':
             lab = P.get('pl_label', 'PLAYLIST'); tw = twidth(lab); x = (w - tw) // 2
             t.rect(x - 4, 5, x + tw + 3, 15, body_color(P, 10, 116) if P.get('title_style') == 'ribbed' else t0)
-            t.text(x, 8, lab, P['title_fg'] if P.get('title_style') != 'ribbed' else P.get('label_c', P['label']), track=.4)
+            t.text(x, 8, lab, P['title_fg'] if P.get('title_style') != 'ribbed' else P.get('label_c', P['label']), track=.4, lower=P.get('lower', False))
         return t
     for sel, y in ((True, 0), (False, 21)):
         img.paste(top(25, sel, 'l'), 0, y); img.paste(top(100, sel, 'title'), 26, y); img.paste(top(25, sel, 'm'), 127, y); img.paste(top(25, sel, 'r'), 153, y)

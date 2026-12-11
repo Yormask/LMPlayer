@@ -771,9 +771,9 @@ static int focus_list; /* 1 queue, 2 library */
 static void open_skin_menu(void) {
     menu_new(M_SKINS); char n[256], b[300];
     menu_add(ST.look ? "✓ Smooth look" : "   Smooth look", 9002); menu_add(ST.look ? "   Pixel look" : "✓ Pixel look", 9003);
-    menu_add("BUILT-IN SKINS", -1);
     for (int i = 0; i < NSK && i < 120; i++) {
-        if (i == NBUILTIN) menu_add("YOUR SKINS", -1);
+        if (i < NBUILTIN && (i == 0 || strcmp(skin_builtin_group(i), skin_builtin_group(i - 1)))) { const char *g = skin_builtin_group(i); menu_add(*g ? g : "Built-in skins", -1); }
+        if (i == NBUILTIN) menu_add("Your skins", -1);
         skin_name(SKN[i], n, sizeof n); snprintf(b, sizeof b, "%s%s", !strcmp(SKN[i], ST.skin) ? "✓ " : "   ", n); menu_add(b, i);
     }
     menu_add("Open my skins folder", 9000); menu_add("Get more classic skins online", 9001); menu_show(mx, my);

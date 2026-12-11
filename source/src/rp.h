@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define RP_VERSION "1.1"
+#define RP_VERSION "1.2"
 #define MAXP 4096
 
 /* ---------- utils (media.c) ---------- */
@@ -108,6 +108,7 @@ extern int ZM;      /* drawing zoom: 1 in the pixel look, the window scale in th
 extern bool SMOOTH; /* smooth look: HD sheets for built-in skins, Scale2x/3x for classic ones */
 int skin_builtin_count(void);
 const char *skin_builtin_name(int i);
+const char *skin_builtin_group(int i);
 bool skin_load_builtin(const char *name);
 bool skin_load_default(void);
 bool skin_load_file(const char *path);

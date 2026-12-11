@@ -23,25 +23,28 @@ static SDL_Surface **slot(Skin *s, int i) {
 #endif
 __asm__(".section .rodata\n.balign 16\n.global lm_skinpack\nlm_skinpack:\n.incbin \"" SKINPACK "\"\n.global lm_skinpack_end\nlm_skinpack_end:\n.byte 0\n.previous\n");
 extern const unsigned char lm_skinpack[], lm_skinpack_end[];
-typedef struct { char name[64]; const unsigned char *d; size_t n; } Builtin;
-static Builtin BI[64];
+typedef struct { char name[64], group[32]; const unsigned char *d; size_t n; } Builtin;
+static Builtin BI[96];
 static int NBI = -1;
 static uint32_t le32(const unsigned char *b) { return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24; }
 static uint16_t le16(const unsigned char *b) { return b[0] | b[1] << 8; }
 static void pack_init(void) {
     if (NBI >= 0) return;
     NBI = 0; const unsigned char *p = lm_skinpack, *e = lm_skinpack_end;
-    if (e - p < 8 || memcmp(p, "LMSP", 4)) return;
-    int n = (int)le32(p + 4); p += 8;
-    for (int i = 0; i < n && NBI < 64 && p + 6 <= e; i++) {
+    if (e - p < 8 || (memcmp(p, "LMSP", 4) && memcmp(p, "LMS2", 4))) return;
+    bool v2 = !memcmp(p, "LMS2", 4); int n = (int)le32(p + 4); p += 8;
+    for (int i = 0; i < n && NBI < 96 && p + 6 <= e; i++) {
         int nl = le16(p); if (p + 2 + nl + 4 > e) break;
         snprintf(BI[NBI].name, sizeof BI[NBI].name, "%.*s", nl < 63 ? nl : 63, (const char *)p + 2); p += 2 + nl;
+        BI[NBI].group[0] = 0;
+        if (v2) { int gl = le16(p); if (p + 2 + gl + 4 > e) break; snprintf(BI[NBI].group, sizeof BI[NBI].group, "%.*s", gl < 31 ? gl : 31, (const char *)p + 2); p += 2 + gl; }
         size_t dl = le32(p); p += 4; if (p + dl > e) break;
         BI[NBI].d = p; BI[NBI].n = dl; p += dl; NBI++;
     }
 }
 int skin_builtin_count(void) { pack_init(); return NBI; }
 const char *skin_builtin_name(int i) { pack_init(); return i >= 0 && i < NBI ? BI[i].name : ""; }
+const char *skin_builtin_group(int i) { pack_init(); return i >= 0 && i < NBI ? BI[i].group : ""; }
 static const Builtin *builtin(const char *name) { pack_init(); for (int i = 0; i < NBI; i++) if (!strcasecmp(BI[i].name, name)) return &BI[i]; return NULL; }
 
 /* ---------- zip ---------- */

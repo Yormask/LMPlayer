@@ -72,10 +72,22 @@ def recess(img, box, P, fill=None):
     bevel(img, box, P['lo'], P['hi'])
 
 # ---------- surfaces that sit on the body ----------
+def stops_at(stops, t):
+    """Colour at t (0..1) along evenly spaced or (pos, colour) gradient stops."""
+    st = [s if isinstance(s, tuple) and len(s) == 2 else (i / max(1, len(stops) - 1), s) for i, s in enumerate(stops)]
+    t = min(1.0, max(0.0, t))
+    for (a, ca), (b, cb) in zip(st, st[1:]):
+        if t <= b: return mix(ca, cb, 0 if b == a else (t - a) / (b - a))
+    return C(st[-1][1])
+def frame_at(P, t): return stops_at(P['frame_stops'], t) if P.get('frame_stops') else mix(P['frame'][0], P['frame'][1], t)
+def star_list(w, h, oy):
+    rnd = random.Random(1000 + oy * 7 + w * 3 + h); out = []
+    for _ in range(w * h // 110): out.append((rnd.randrange(w), rnd.randrange(h), rnd.choice(['#ffffff', '#ffffff', '#ffef7a', '#99ffff']), rnd.random() < .12))
+    return out
 def body(P, w, h, oy=0, total=116):
     img = Image.new('RGB', (w, h)); st = P.get('body', 'plain'); f0, f1 = P['frame']
     for y in range(h):
-        t = (y + oy) / max(1, total - 1); c = mix(f0, f1, t)
+        t = (y + oy) / max(1, total - 1); c = frame_at(P, t)
         if st == 'gloss' and (y + oy) < total * .45: c = lighten(c, .18)
         if st == 'pinstripe' and (y + oy) % 2: c = darken(c, .05)
         if st == 'scan' and (y + oy) % 2: c = darken(c, .12)
@@ -101,8 +113,47 @@ def body(P, w, h, oy=0, total=116):
         px = img.load()
         for y in range(h):
             for x in range(w):
-                if ((x + y + oy) // 6) % 3 == 0: px[x, y] = lighten(px[x, y], .07)
+                if ((x + y + oy) // 6) % 3 == 0: px[x, y] = darken(px[x, y], .035) if P.get('stripe_dark') else lighten(px[x, y], .07)
+    if st == 'stars':
+        px = img.load()
+        for x, y, col, big in star_list(w, h, oy):
+            px[x, y] = C(col)
+            if big:
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    if 0 <= x + dx < w and 0 <= y + dy < h: px[x + dx, y + dy] = mix(col, px[x + dx, y + dy], .5)
     return img
+
+def blend(px, x, y, col, a):
+    px[x, y] = mix(px[x, y], col, a)
+def wave_rows(x):
+    """Light ribbons: (centre, half thickness) of each ribbon at column x."""
+    import math
+    return [(84 + 9 * math.sin(x / 41 + .3), 7 + 2 * math.sin(x / 57)), (90 + 13 * math.sin(x / 53 + 2.1), 4), (78 + 6 * math.sin(x / 33 + 4.0), 2)]
+def swoosh_edges(x):
+    def bez(p0, p1, p2, t): return (1 - t) ** 2 * p0 + 2 * (1 - t) * t * p1 + t * t * p2
+    t = (x + 20) / 320
+    return bez(96, 126, 50, t), bez(110, 138, 68, t)
+def deco(img, P):
+    """Decorations over the full-window backgrounds (main and equalizer)."""
+    d = P.get('deco'); w, h = img.size; px = img.load()
+    if d == 'waves':
+        for x in range(w):
+            for k, (cy, hw) in enumerate(wave_rows(x)):
+                for y in range(int(cy - hw), int(cy + hw) + 1):
+                    if 0 <= y < h: blend(px, x, y, (255, 255, 255), .10 if k == 0 else .07)
+                for y in (int(round(cy - hw)), int(round(cy + hw))):
+                    if 0 <= y < h: blend(px, x, y, (255, 255, 255), .35)
+    elif d == 'swoosh':
+        a0, a1 = P['acc']
+        for x in range(w):
+            top, bot = swoosh_edges(x); col = mix(a0, a1, x / (w - 1))
+            for y in range(max(0, int(top)), min(h, int(bot) + 1)): blend(px, x, y, col, .75)
+    elif d == 'aurora':
+        for (bx, by, r, col, a) in P['aurora']:
+            for y in range(h):
+                for x in range(w):
+                    q = ((x - bx) ** 2 + (y - by) ** 2) ** .5 / r
+                    if q < 1: blend(px, x, y, col, a * (1 - q) ** 2)
 
 def button(P, w, h, pressed=False, on=False):
     img = Image.new('RGB', (w, h)); b0, b1 = P['btn']; shape = P.get('shape', 'bevel')
@@ -111,8 +162,15 @@ def button(P, w, h, pressed=False, on=False):
     under = body(P, w, h, 88)
     img.paste(under)
     d = ImageDraw.Draw(img)
-    if shape == 'flat':
-        mask = Image.new('L', (w, h), 0); ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), 4, fill=255)
+    if shape == 'outline':
+        r = min(w, h) // 2
+        if on or pressed:
+            mask = Image.new('L', (w, h), 0); ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), r, fill=255)
+            face = Image.new('RGB', (w, h)); (hgrad if on else vgrad)(face, (0, 0, w - 1, h - 1), b0, b1); img.paste(face, (0, 0), mask)
+        ImageDraw.Draw(img).rounded_rectangle((0, 0, w - 1, h - 1), r, outline=C(P['btn_edge']))
+        return img
+    if shape in ('flat', 'pill'):
+        mask = Image.new('L', (w, h), 0); ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), 4 if shape == 'flat' else min(w, h) // 2, fill=255)
         face = Image.new('RGB', (w, h), C(b1 if pressed else b0)); img.paste(face, (0, 0), mask)
         return img
     if shape == 'cut':
@@ -150,12 +208,15 @@ def save_bmp(img):
     b = io.BytesIO(); img.save(b, 'BMP'); return b.getvalue()
 
 # ---------- sprite sheets ----------
-def make_titlebar(P):
-    img = Image.new('RGB', (344, 87), (0, 0, 0))
-    def bar(sel, label):
+def title_bar(P, sel, label):
         t = Image.new('RGB', (275, 14)); st = P.get('title_style', 'gradient'); t0, t1 = P['title']
         if not sel: t0, t1 = mix(t0, P['frame'][0], .55), mix(t1, P['frame'][0], .55)
-        if st == 'ribbed':
+        if st == 'hgrad':
+            d = ImageDraw.Draw(t)
+            for x in range(275):
+                c = stops_at(P['title_hstops'], x / 274); d.line([(x, 0), (x, 13)], fill=c if sel else mix(c, P['frame'][0], .55))
+            ImageDraw.Draw(t).line([(0, 0), (274, 0)], fill=(255, 255, 255)) if sel else None
+        elif st == 'ribbed':
             t.paste(body(P, 275, 14))
             d = ImageDraw.Draw(t)
             for y in range(3, 12, 2): d.line([(6, y), (268, y)], fill=t0); d.line([(6, y + 1), (268, y + 1)], fill=t1)
@@ -178,6 +239,9 @@ def make_titlebar(P):
         if P.get('title_shadow'): ptext(t, x + 1, 5, label, P['title_shadow'])
         ptext(t, x, 4, label, fg)
         return t
+def make_titlebar(P):
+    img = Image.new('RGB', (344, 87), (0, 0, 0))
+    def bar(sel, label): return title_bar(P, sel, label)
     sel, uns = bar(True, P.get('title_text', 'LMPLAYER')), bar(False, P.get('title_text', 'LMPLAYER'))
     for y in (0, 29, 57): img.paste(sel, (27, y))
     for y in (15, 42, 72): img.paste(uns, (27, y))
@@ -199,7 +263,7 @@ def make_titlebar(P):
     return img
 
 def make_main(P):
-    img = body(P, 275, 116); d = ImageDraw.Draw(img)
+    img = body(P, 275, 116); deco(img, P); d = ImageDraw.Draw(img)
     bevel(img, (0, 0, 274, 115), P['hi'], P['lo'])
     recess(img, (20, 22, 104, 62), P, P['lcd_bg'])
     d.rectangle((72, 30, 73, 31), fill=C(P['lcd_fg'])); d.rectangle((72, 35, 73, 36), fill=C(P['lcd_fg']))
@@ -303,7 +367,7 @@ def make_shufrep(P):
 
 def make_eqmain(P, tb):
     img = Image.new('RGB', (275, 315), C(P['frame'][1]))
-    bg = body(P, 275, 116); bevel(bg, (0, 0, 274, 115), P['hi'], P['lo']); lc = P.get('label_c', P['label'])
+    bg = body(P, 275, 116); deco(bg, P); bevel(bg, (0, 0, 274, 115), P['hi'], P['lo']); lc = P.get('label_c', P['label'])
     recess(bg, (85, 16, 199, 36), P, P['lcd_bg'])
     for x in [21] + [78 + 18 * i for i in range(10)]: recess(bg, (x - 1, 37, x + 14, 101), P)
     ptext(bg, 15, 105, 'PREAMP', lc)
@@ -312,9 +376,10 @@ def make_eqmain(P, tb):
     img.paste(bg, (0, 0))
     lab = P.get('eq_label', 'EQUALIZER')
     t = tb.crop((27, 0, 302, 14)).copy(); u = tb.crop((27, 15, 302, 29)).copy()
-    for im, sel in ((t, True), (u, False)):
+    for im, sel in (((t, True), (u, False)) if P.get('title_style') != 'hgrad' else ()):
         cx = (275 - twidth(P.get('title_text', 'LMPLAYER'))) // 2; ImageDraw.Draw(im).rectangle((cx - 3, 3, 275 - cx + 2, 10), fill=im.getpixel((2, 7)))
         ptext(im, (275 - twidth(lab)) // 2, 4, lab, P['title_fg'] if sel else mix(P['title_fg'], P['title'][0], .45))
+    if P.get('title_style') == 'hgrad': t, u = title_bar(P, True, lab), title_bar(P, False, lab)
     img.paste(t, (0, 134)); img.paste(u, (0, 149))
     img.paste(tb.crop((18, 0, 27, 9)), (0, 116)); img.paste(tb.crop((18, 9, 27, 18)), (0, 125))
     for (x, on, pr) in ((10, 0, 0), (128, 0, 1), (69, 1, 0), (187, 1, 1)): img.paste(led_button(P, 26, 12, 'ON', on, pr), (x, 119))
@@ -481,6 +546,76 @@ SKINS = [
       lcd_bg='#000000', lcd_fg='#ff2a4f', lcd_dim='#2a0008', btn=('#1e1e1e', '#0a0a0a'), btn_on=('#ff003c', '#7a0018'), btn_fg='#ffffff', btn_edge='#ff003c', shape='cut', acc=('#7a0018', '#ff003c'), thumb=('#ffffff', '#ff4d6d'),
       tbtn=('#0a0a0a', '#0a0a0a'), tbtn_fg='#ff003c', vis=ramp('#ffffff', '#ff4d6d', '#7a0018'), peak='#ffffff', pl=dict(normal='#e6e6e6', current='#ff2a4f', bg='#000000', sel='#5a0016'), tag='RONIN'),
 ]
+
+# ----- more 2000s themes, from the first (web) version of the player -----
+def hexs(c): c = C(c); return '#%02x%02x%02x' % c
+def candy(name, c, d, l):
+    return dict(name=name, body='pinstripe', frame=(l, c), hi=hexs(lighten(l, .8)), lo=d, title_style='gloss', title=('#ffffff', hexs(lighten(l, .7))), title_fg=d, label=hexs(darken(d, .35)),
+                lcd_bg='#e8ecdc', lcd_fg='#1c2416', lcd_dim='#cdd3bd', btn=(hexs(lighten(l, .5)), c), btn_fg='#ffffff', btn_edge=d, shape='gel', acc=(d, c), thumb=('#ffffff', l),
+                tbtn=(hexs(lighten(l, .5)), c), tbtn_fg='#ffffff', vis=ramp(l, c, d), osc=['#1c2416'] * 5, peak=d,
+                pl=dict(normal=hexs(darken(d, .35)), current=c, bg=hexs(lighten(l, .9)), sel=hexs(lighten(l, .35))), tag='CANDY')
+RAINBOW = ['#ff0000', '#ff8000', '#ffff00', '#00ff00', '#00ffff', '#0000ff', '#ff00ff']
+SKINS += [
+ candy('Candy Lime', '#74c21a', '#3f7a0a', '#c2ec7c'),
+ candy('Candy Grape', '#8a4cc4', '#4e2180', '#c9a3ef'),
+ candy('Candy Strawberry', '#e8456f', '#9a1c40', '#ffa3bb'),
+ dict(name='Homepage 2000', body='stars', frame=('#000033', '#00001c'), hi='#e0e0e0', lo='#404040', title_style='hgrad', title_hstops=RAINBOW, title=('#ff00ff', '#7a007a'), title_fg='#ffffff', title_shadow='#000000',
+      title_text='WELCOME TO LMPLAYER', label='#ffff00', lcd_bg='#000080', lcd_fg='#00ff00', lcd_dim='#0c1c78', btn=('#d4d4d4', '#b4b4b4'), btn_on=('#ff9cff', '#ff00ff'), btn_fg='#000000', btn_edge='#404040',
+      shape='bevel', acc=('#ff00ff', '#00ffff'), thumb=('#e8e8e8', '#a8a8a8'), tbtn=('#d4d4d4', '#b4b4b4'), tbtn_fg='#000000', vis=ramp('#ff0000', '#ffff00', '#00ff00', '#00ffff', '#ff00ff'), peak='#ffffff',
+      pl=dict(normal='#ffff00', current='#00ffff', bg='#000033', sel='#800080'), tag='UNDER CONSTRUCTION'),
+ dict(name='Y2K Chrome', body='chrome', frame=('#fdfdff', '#a7abb7'), frame_stops=[(0, '#fdfdff'), (.16, '#c7cbd6'), (.30, '#f3f4f8'), (.49, '#8d929e'), (.51, '#c9ccd6'), (.80, '#fafafa'), (1, '#a7abb7')],
+      hi='#ffffff', lo='#6d7282', title_style='gloss', title=('#f4f5fa', '#b8bdcb'), title_fg='#1b1e28', title_shadow='#ffffff', label='#2a2e3a', lcd_bg='#0b1630', lcd_fg='#9ff4ff', lcd_dim='#16294a',
+      btn=('#ffffff', '#9aa1b3'), btn_on=('#f0c8ff', '#b23fe0'), btn_fg='#2a2e3a', btn_edge='#4d5363', shape='gel', acc=('#55e6ff', '#b23fe0'), thumb=('#ffffff', '#9aa1b3'), tbtn=('#ffffff', '#9aa1b3'), tbtn_fg='#3d4250',
+      vis=ramp('#ff8bf0', '#a07bff', '#55e6ff'), peak='#ffffff', pl=dict(normal='#14161c', current='#b23fe0', bg='#f3f4f8', sel='#d9d1ff'), tag='Y2K'),
+ dict(name='Luna Silver', body='gloss', frame=('#d9d9e4', '#a9aabd'), hi='#f4f4f8', lo='#7b7b8f', title_style='gradient', title=('#f0f0f6', '#b9bacb'), title_fg='#000000', title_shadow='#ffffff', label='#1e1e2e',
+      lcd_bg='#0c2050', lcd_fg='#d6ebff', lcd_dim='#1a3266', btn=('#ffffff', '#c8c9d8'), btn_fg='#33335a', btn_edge='#7b7b8f', shape='round', acc=('#8e90b0', '#3ec13b'), thumb=('#ffffff', '#c8c9d8'),
+      tbtn=('#ffffff', '#b9bacb'), tbtn_fg='#333333', vis=ramp('#e6e7f2', '#9a9cc0', '#5b5d80'), peak='#ffffff', pl=dict(normal='#000000', current='#33335a', bg='#ffffff', sel='#b9bad6'), tag='SILVER'),
+ dict(name='Neon Trance', body='plain', frame=('#141a2e', '#070a14'), hi='#00e5ff', lo='#a000ff', title_style='hgrad', title_hstops=['#00606e', '#4a0078'], title=('#00606e', '#4a0078'), title_fg='#e8fbff',
+      label='#7fefff', label_c='#bf7fff', lcd_bg='#060914', lcd_fg='#00e5ff', lcd_dim='#0b1a2e', btn=('#1b2440', '#0a0f1f'), btn_on=('#7a00c0', '#3a0060'), btn_fg='#00e5ff', btn_edge='#00e5ff', shape='cut',
+      acc=('#a000ff', '#00e5ff'), thumb=('#00e5ff', '#006a7a'), tbtn=('#0a0f1f', '#0a0f1f'), tbtn_fg='#00e5ff', vis=ramp('#ff00e5', '#7a5cff', '#00e5ff'), peak='#ffffff',
+      pl=dict(normal='#bfefff', current='#00e5ff', bg='#060914', sel='#3a1060'), tag='TRANCE'),
+ dict(name='Click Wheel', body='gloss', frame=('#ffffff', '#dfe2e6'), hi='#ffffff', lo='#c5c9cf', title_style='minimal', title=('#f7f8fa', '#dfe2e6'), title_fg='#8a9099', label='#8a9099',
+      lcd_bg='#dce8f3', lcd_fg='#111418', lcd_dim='#c6d5e3', btn=('#f4f5f7', '#e9ebee'), btn_on=('#4a4f56', '#2b2f34'), btn_fg='#7d838c', btn_edge='#cfd3d8', shape='pill', acc=('#3b78cc', '#4f8ad9'),
+      thumb=('#ffffff', '#cdd2d8'), thumb_style='pill', tbtn=('#f4f5f7', '#f4f5f7'), tbtn_fg='#9aa0a8', vis=ramp('#9fb9d3', '#5b7da0', '#33475b'), osc=['#33475b'] * 5, peak='#33475b',
+      pl=dict(normal='#1a1a1a', current='#3b78cc', bg='#ffffff', sel='#d6e4f7'), tag='CLICK'),
+ dict(name='Royale', body='gloss', frame=('#f3f6fc', '#d4dff2'), hi='#ffffff', lo='#0f2a78', title_style='gloss', title=('#3368d6', '#1a43a8'), title_fg='#ffffff', title_shadow='#0f2a78', label='#12306e',
+      lcd_bg='#0c1d4a', lcd_fg='#e8f4ff', lcd_dim='#1e3d86', btn=('#ffffff', '#9db6e8'), btn_on=('#8de07a', '#2d9a2a'), btn_fg='#12306e', btn_edge='#0f2a78', shape='gel', acc=('#2d9a2a', '#a7f08f'),
+      thumb=('#ffffff', '#3d6fd0'), tbtn=('#8fb3ff', '#2f61d6'), tbtn_fg='#ffffff', vis=ramp('#a7f08f', '#59a2ff', '#1f4fbd'), peak='#ffffff',
+      pl=dict(normal='#000000', current='#1f4fbd', bg='#ffffff', sel='#b9cff5'), tag='ROYALE'),
+ dict(name='Web 2.0 Beta', body='stripes', stripe_dark=True, frame=('#ffffff', '#eef3e6'), hi='#ffffff', lo='#cfd6c6', title_style='gloss', title=('#b4ea6e', '#69b514'), title_fg='#ffffff', title_shadow='#3c6a08',
+      label='#555555', lcd_bg='#f7f7f5', lcd_fg='#333333', lcd_dim='#e6e8e2', btn=('#ffffff', '#e3e6de'), btn_on=('#ffb04a', '#ff7b00'), btn_fg='#555555', btn_edge='#c9ccc4', shape='gel',
+      acc=('#ff7b00', '#69b514'), thumb=('#ffb04a', '#ff7b00'), thumb_style='pill', tbtn=('#d8f5b0', '#8fd43a'), tbtn_fg='#ffffff', vis=ramp('#ff3d7f', '#ff9a2a', '#69b514'), osc=['#69b514'] * 5, peak='#ff7b00',
+      pl=dict(normal='#333333', current='#ff7b00', bg='#ffffff', sel='#dff3c4'), tag='BETA'),
+ dict(name='Human Brown', body='plain', frame=('#efebe7', '#ddd5cc'), hi='#ffffff', lo='#5a432f', title_style='gradient', title=('#b08a62', '#7b5c3c'), title_fg='#ffffff', title_shadow='#3b2412', label='#4a3826',
+      lcd_bg='#fdfbf8', lcd_fg='#2a2118', lcd_dim='#ebe4dc', btn=('#faf8f5', '#e0d8cf'), btn_on=('#f9b26a', '#d96d17'), btn_fg='#4a3826', btn_edge='#a8957f', shape='round', acc=('#e07a1f', '#d96d17'),
+      thumb=('#f9b26a', '#d0650c'), tbtn=('#c9a985', '#8f6e4c'), tbtn_fg='#ffffff', vis=ramp('#ffd08a', '#e07a1f', '#7a4a1a'), osc=['#7a4a1a'] * 5, peak='#7a4a1a',
+      pl=dict(normal='#1f1a15', current='#d96d17', bg='#ffffff', sel='#f3c9a0'), tag='HUMAN'),
+ dict(name='Cross Wave', body='plain', deco='waves', frame=('#b0302a', '#5a1210'), hi='#d86a64', lo='#3a0806', title_style='minimal', title=('#a52a24', '#c8504a'), title_fg='#ffffff', label='#ffe0e0',
+      lcd_bg='#3a0a08', lcd_fg='#ffffff', lcd_dim='#5a1a16', btn=('#c0443e', '#9a2a24'), btn_on=('#ea7a74', '#c8504a'), btn_fg='#ffffff', btn_edge='#e08a84', shape='flat', acc=('#ffffff', '#ffd0d0'),
+      thumb=('#ffffff', '#ffd6d4'), thumb_style='pill', tbtn=('#a52a24', '#a52a24'), tbtn_fg='#ffffff', vis=ramp('#ffffff', '#ffd0d0', '#ff8a84'), osc=['#ffffff'] * 5, peak='#ffffff',
+      pl=dict(normal='#ffe6e4', current='#ffffff', bg='#4a0e0c', sel='#8a2a24'), tag='WAVE'),
+ dict(name='Aero Glass', body='gloss', deco='aurora', aurora=[(60, 100, 95, '#3cc878', .55), (230, 12, 105, '#2878ff', .55)], frame=('#27323f', '#05080c'), hi='#8fb3d8', lo='#000000',
+      title_style='gloss', title=('#bcd3ee', '#6f8fbd'), title_fg='#0c1220', title_shadow='#e6f0ff', label='#cfe3ff', lcd_bg='#03060c', lcd_fg='#8fd8ff', lcd_dim='#0c1a2a',
+      btn=('#4a5868', '#0d141c'), btn_on=('#7fd0ff', '#1b5fd0'), btn_fg='#eaf3ff', btn_edge='#000000', shape='gel', acc=('#1b5fd0', '#46c2ff'), thumb=('#ffffff', '#46c2ff'),
+      tbtn=('#bcd3ee', '#6f8fbd'), tbtn_fg='#0c1220', vis=ramp('#e6f7ff', '#46c2ff', '#1b5fd0'), peak='#ffffff', pl=dict(normal='#dfeaff', current='#7fd0ff', bg='#070c14', sel='#1b4a8a'), tag='GLASS'),
+ dict(name='Ribbon Blue', body='gloss', frame=('#e4edf8', '#c9dbf2'), hi='#ffffff', lo='#8db2e3', title_style='gloss', title=('#e4ecf7', '#bfd2ed'), title_fg='#3e6aaa', label='#15428b',
+      lcd_bg='#ffffff', lcd_fg='#15428b', lcd_dim='#e3ecf8', btn=('#ffffff', '#d3e2f6'), btn_on=('#ffe48a', '#ffc23a'), btn_fg='#15428b', btn_edge='#a7c3e8', shape='round', acc=('#ffb000', '#ffd24a'),
+      thumb=('#fff9da', '#ffd24a'), tbtn=('#e4ecf7', '#bfd2ed'), tbtn_fg='#4b74b5', vis=ramp('#ffd24a', '#4f8ad9', '#15428b'), osc=['#15428b'] * 5, peak='#15428b',
+      pl=dict(normal='#15428b', current='#c07800', bg='#ffffff', sel='#ffe9a0'), tag='RIBBON'),
+ dict(name='Lowercase', body='plain', deco='swoosh', lower=True, frame=('#161616', '#0d0d0d'), hi='#2a2a2a', lo='#000000', title_style='minimal', title=('#111111', '#ec008c'), title_fg='#ffffff', label='#999999',
+      lcd_bg='#0d0d0d', lcd_fg='#ffffff', lcd_dim='#222222', btn=('#141414', '#141414'), btn_on=('#ff6a00', '#ec008c'), btn_fg='#ffffff', btn_edge='#ffffff', shape='outline', acc=('#ff6a00', '#ec008c'),
+      thumb=('#ffffff', '#dddddd'), thumb_style='pill', tbtn=('#111111', '#111111'), tbtn_fg='#777777', vis=ramp('#ffffff', '#ec008c', '#ff6a00'), peak='#ffffff',
+      pl=dict(normal='#aaaaaa', current='#ec008c', bg='#0d0d0d', sel='#2a2a2a'), tag='LOWERCASE'),
+]
+# menu order: the 2000s in roughly the order they appeared, then modern, then cyberpunk
+ORDER = ['Retro Classic', 'Candy Blueberry', 'Candy Tangerine', 'Candy Lime', 'Candy Grape', 'Candy Strawberry', 'Digital Rain', 'Homepage 2000', 'Classic Gray', 'Y2K Chrome',
+         'Aqua Gel', 'Luna Blue', 'Luna Olive', 'Luna Silver', 'Neon Trance', 'Mono LCD', 'Hi-Fi VFD', 'Brushed Metal', 'Click Wheel', 'Royale', 'Royale Noir',
+         'Scene Queen', 'Web 2.0 Beta', 'Human Brown', 'Cross Wave', 'Gloss Black', 'Aero Glass', 'Ribbon Blue', 'Frutiger Sky', 'Lowercase',
+         'Modern Midnight', 'Modern Snow', 'Modern Frost', 'Modern Coral', 'Neon City', 'Night Market', 'Synth Grid', 'Red Ronin']
+_by = {P['name']: P for P in SKINS}
+assert sorted(ORDER) == sorted(_by), set(_by) ^ set(ORDER)
+SKINS = [_by[n] for n in ORDER]
+for P in SKINS: P.setdefault('cat', 'Modern' if P['name'].startswith('Modern') else 'Cyberpunk' if P['name'] in ('Neon City', 'Night Market', 'Synth Grid', 'Red Ronin') else '2000s classics')
 
 if __name__ == '__main__':
     out = sys.argv[1] if len(sys.argv) > 1 else 'skins'

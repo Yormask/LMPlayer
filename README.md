@@ -1,7 +1,7 @@
-# LMPlayer 1.1 (Linux)
+# LMPlayer 1.2 (Linux)
 
 A tiny skinnable music player in the style of the 2000s desktop jukeboxes. It's one
-7 MB program (all 23 skins are inside it) that uses about 15–30 MB of RAM: no browser, no Electron.
+11 MB program (all 38 skins are inside it) that uses about 15–30 MB of RAM: no browser, no Electron.
 
 ## Run it
 
@@ -38,9 +38,14 @@ Sound goes through PulseAudio or PipeWire, or ALSA if neither is running.
 
 ## Skins
 
-23 original skins are built into the program: classic 2000s looks (Retro Classic, Luna Blue/Olive, Aqua Gel, Brushed
-Metal, Gloss Black, Royale Noir, Candy, Scene Queen, Hi-Fi VFD, Mono LCD…), modern flat ones (Modern Midnight, Snow,
-Frost, Coral) and cyberpunk ones (Neon City, Night Market, Synth Grid, Red Ronin).
+38 original skins are built into the program, grouped in the skin menu:
+
+* **2000s classics** (30): Retro Classic, Candy Blueberry, Tangerine, Lime, Grape and Strawberry, Digital Rain,
+  Homepage 2000, Classic Gray, Y2K Chrome, Aqua Gel, Luna Blue, Olive and Silver, Neon Trance, Mono LCD, Hi-Fi VFD,
+  Brushed Metal, Click Wheel, Royale, Royale Noir, Scene Queen, Web 2.0 Beta, Human Brown, Cross Wave, Gloss Black,
+  Aero Glass, Ribbon Blue, Frutiger Sky and Lowercase
+* **Modern** (4): Modern Midnight, Snow, Frost and Coral
+* **Cyberpunk** (4): Neon City, Night Market, Synth Grid and Red Ronin
 
 * Press **T** (Shift+T backwards), or click the **O** on the little strip at the left of the main window
   (or right-click any title bar) for the skin menu.
@@ -120,6 +125,13 @@ See `source/Makefile` (needs a C compiler and SDL2 development files):
 The built-in skins are in `source/skins.pack`. `source/tools/` has the scripts that draw them
 (Python 3 with Pillow and cairocffi): `gen_hd.py` writes each skin's pixel-art and high-resolution sheets,
 `mkpack.py` bundles them.
+
+## What's new in 1.2
+
+* 15 more 2000s skins, the remaining themes from LMPlayer's first (web) version: Candy Lime, Grape and Strawberry,
+  Homepage 2000, Y2K Chrome, Luna Silver, Neon Trance, Click Wheel, Royale, Web 2.0 Beta, Human Brown, Cross Wave,
+  Aero Glass, Ribbon Blue and Lowercase. Each has a pixel and a smooth version.
+* The skin menu is grouped: 2000s classics, Modern, Cyberpunk, then your own skins.
 
 ## What's new in 1.1
 
