@@ -1,7 +1,7 @@
-# LMPlayer 1.2.5 (Linux)
+# LMPlayer 1.3 (Linux)
 
 A tiny skinnable music player in the style of the 2000s desktop jukeboxes. It's one
-11 MB program (all 38 skins are inside it) that uses about 15–30 MB of RAM: no browser, no Electron.
+20 MB program (all 48 skins are inside it) that uses about 15–30 MB of RAM: no browser, no Electron.
 
 ## Run it
 
@@ -38,14 +38,22 @@ Sound goes through PulseAudio or PipeWire, or ALSA if neither is running.
 
 ## Skins
 
-38 original skins are built into the program, grouped in the skin menu:
+48 original skins are built into the program, grouped in the skin menu:
 
-* **2000s classics** (30): Retro Classic, Candy Blueberry, Tangerine, Lime, Grape and Strawberry, Digital Rain,
+* **2000s classics** (33): Retro Classic, Candy Blueberry, Tangerine, Lime, Grape and Strawberry, Digital Rain,
   Homepage 2000, Classic Gray, Y2K Chrome, Aqua Gel, Luna Blue, Olive and Silver, Neon Trance, Mono LCD, Hi-Fi VFD,
   Brushed Metal, Click Wheel, Royale, Royale Noir, Scene Queen, Web 2.0 Beta, Human Brown, Cross Wave, Gloss Black,
-  Aero Glass, Ribbon Blue, Frutiger Sky and Lowercase
-* **Modern** (4): Modern Midnight, Snow, Frost and Coral
+  Aero Glass, Ribbon Blue, Frutiger Sky, Lowercase, and the frosted-glass Aero Sky, Aero Leaf and Aero Blush
+* **Modern** (7): Modern Midnight, Snow, Frost and Coral, and Pink Neon, Green Neon and Red Neon
+  (black glass with sweeping light streaks)
+* **Car stereo** (4): Car Stereo Blue, Green, Red and Amber: a chrome-and-black faceplate with backlit keys and a
+  dot-matrix display that plays an animation while music plays (a night city drive, the ocean, a race and an orbiting
+  globe). Click the display, or the **V** on the strip at the left, to switch between the animation, the spectrum,
+  the oscilloscope and off.
 * **Cyberpunk** (4): Neon City, Night Market, Synth Grid and Red Ronin
+
+Skins you make can have an animation too: add `anim.bmp` (frames of 76×16 pixels side by side, in rows), optionally
+`anim@4x.png` for the smooth look and `anim.txt` with `frames=` and `fps=` lines.
 
 * Press **T** (Shift+T backwards), or click the **O** on the little strip at the left of the main window
   (or right-click any title bar) for the skin menu.
@@ -127,8 +135,14 @@ See `source/Makefile` (needs a C compiler and SDL2 development files):
     cd source && make && ./lmplayer
 
 The built-in skins are in `source/skins.pack`. `source/tools/` has the scripts that draw them
-(Python 3 with Pillow and cairocffi): `gen_hd.py` writes each skin's pixel-art and high-resolution sheets,
+(Python 3 with Pillow and cairocffi, and the DejaVu and Inter fonts): `gen_hd.py` writes each skin's pixel-art
+and high-resolution sheets (`gen_modern.py` and `gen_car.py` draw the Neon, Aero and car-stereo families),
 `mkpack.py` bundles them.
+
+## What's new in 1.3
+
+* 10 new skins: Pink, Green and Red Neon; Aero Sky, Leaf and Blush; and four car-stereo skins with animated displays.
+* Skins can include a display animation, shown where the visualizer is.
 
 ## What's new in 1.2.5
 

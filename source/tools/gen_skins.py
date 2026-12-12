@@ -607,11 +607,19 @@ SKINS += [
       thumb=('#ffffff', '#dddddd'), thumb_style='pill', tbtn=('#111111', '#111111'), tbtn_fg='#777777', vis=ramp('#ffffff', '#ec008c', '#ff6a00'), peak='#ffffff',
       pl=dict(normal='#aaaaaa', current='#ec008c', bg='#0d0d0d', sel='#2a2a2a'), tag='LOWERCASE'),
 ]
+# drawn entirely at high resolution by gen_modern.py (neon, aero) and gen_car.py (car stereo faceplates)
+for _n, _b, _h, _cat in (('Pink Neon', 'neon', 318, 'Modern'), ('Green Neon', 'neon', 138, 'Modern'), ('Red Neon', 'neon', 356, 'Modern'),
+                         ('Aero Sky', 'aero', 208, '2000s classics'), ('Aero Leaf', 'aero', 128, '2000s classics'), ('Aero Blush', 'aero', 330, '2000s classics'),
+                         ('Car Stereo Blue', 'car', 205, 'Car stereo'), ('Car Stereo Green', 'car', 122, 'Car stereo'), ('Car Stereo Red', 'car', 0, 'Car stereo'), ('Car Stereo Amber', 'car', 36, 'Car stereo')):
+    SKINS.append(dict(name=_n, builder=_b, hue=_h, cat=_cat))
 # menu order: the 2000s in roughly the order they appeared, then modern, then cyberpunk
 ORDER = ['Retro Classic', 'Candy Blueberry', 'Candy Tangerine', 'Candy Lime', 'Candy Grape', 'Candy Strawberry', 'Digital Rain', 'Homepage 2000', 'Classic Gray', 'Y2K Chrome',
          'Aqua Gel', 'Luna Blue', 'Luna Olive', 'Luna Silver', 'Neon Trance', 'Mono LCD', 'Hi-Fi VFD', 'Brushed Metal', 'Click Wheel', 'Royale', 'Royale Noir',
          'Scene Queen', 'Web 2.0 Beta', 'Human Brown', 'Cross Wave', 'Gloss Black', 'Aero Glass', 'Ribbon Blue', 'Frutiger Sky', 'Lowercase',
-         'Modern Midnight', 'Modern Snow', 'Modern Frost', 'Modern Coral', 'Neon City', 'Night Market', 'Synth Grid', 'Red Ronin']
+         'Aero Sky', 'Aero Leaf', 'Aero Blush',
+         'Modern Midnight', 'Modern Snow', 'Modern Frost', 'Modern Coral', 'Pink Neon', 'Green Neon', 'Red Neon',
+         'Car Stereo Blue', 'Car Stereo Green', 'Car Stereo Red', 'Car Stereo Amber',
+         'Neon City', 'Night Market', 'Synth Grid', 'Red Ronin']
 _by = {P['name']: P for P in SKINS}
 assert sorted(ORDER) == sorted(_by), set(_by) ^ set(ORDER)
 SKINS = [_by[n] for n in ORDER]
@@ -622,5 +630,6 @@ if __name__ == '__main__':
     os.makedirs(out, exist_ok=True)
     for P in SKINS:
         P.setdefault('label', '#ffffff')
-        build(P, os.path.join(out, P['name'] + '.wsz'))
+        if P.get('builder'): import gen_modern; gen_modern.build(P, os.path.join(out, P['name'] + '.wsz'))
+        else: build(P, os.path.join(out, P['name'] + '.wsz'))
         print('made', P['name'])

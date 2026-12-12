@@ -137,6 +137,8 @@ static bool apply_skin(const char *path_in) {
     bool ok = is_builtin(path) ? skin_load_builtin(path + 8) : skin_load_file(path);
     if (!ok) { skin_load_default(); snprintf(ST.skin, sizeof ST.skin, BPRE "Retro Classic"); toast("Couldn't read that skin, using Retro Classic"); }
     else snprintf(ST.skin, sizeof ST.skin, "%s", path);
+    if (SK.anim) vismode = 3; else if (vismode == 3) vismode = 0;
+    ST.vismode = vismode;
     marq_w = -1; dirty = true;
     return ok;
 }
@@ -552,9 +554,10 @@ static void draw_main(void) {
     int m = ((int)v / 60) % 100, s = (int)v % 60, dg[4] = {m / 10, m % 10, s / 10, s % 10}, xs[4] = {48, 60, 78, 90};
     if (neg) { if (SK.numex) blit(SK.num, 99, 0, 9, 13, cv, 36, 26); else blit(SK.num, 20, 6, 5, 1, cv, 38, 32); }
     for (int i = 0; i < 4; i++) blit(SK.num, dg[i] * 9, 0, 9, 13, cv, xs[i], 26);
-    /* visualizer */
+    /* visualizer, or the skin's display animation (it moves while music plays) */
     fill(cv, 24, 43, 76, 16, SK.vis[0]);
-    if (ZM > 1) draw_vis_smooth();
+    if (vismode == 3 && SK.anim) { int f = ld ? (int)(audio_pos() * SK.anim_fps) % SK.anim_n : 0; blit(SK.anim, (f % SK.anim_cols) * 76, (f / SK.anim_cols) * 16, 76, 16, cv, 24, 43); }
+    else if (ZM > 1) draw_vis_smooth();
     else {
     for (int y = 1; y < 16; y += 2) for (int x = 1; x < 76; x += 2) fill(cv, 24 + x, 43 + y, 1, 1, SK.vis[1]);
     if (vismode == 0) for (int i = 0; i < 19; i++) {
@@ -880,7 +883,7 @@ static void button_action(int id, int arg) {
     case B_CLA: ST.ontop = !ST.ontop; SDL_SetWindowAlwaysOnTop(win, ST.ontop); toast(ST.ontop ? "Always on top" : "Normal window"); break;
     case B_CLI: toggle(&ST.show_lib); break;
     case B_CLD: set_scale(S >= 2 ? 1 : 2); break;
-    case B_CLV: vismode = (vismode + 1) % 3; ST.vismode = vismode; break;
+    case B_CLV: vismode = (vismode + 1) % (SK.anim ? 4 : 3); ST.vismode = vismode; toast(vismode == 3 ? "Display: animation" : vismode == 2 ? "Display: off" : vismode == 1 ? "Display: oscilloscope" : "Display: spectrum"); break;
     case B_PREV: do_prev(); break;
     case B_PLAY: do_play(); break;
     case B_PAUSE: do_pause(); break;
@@ -972,7 +975,7 @@ static void on_mouse_down(SDL_MouseButtonEvent *e) {
     case W_EQB: drag = id; drag_arg = arg; drag_update(x, y); return;
     case W_QSCROLL: case W_LSCROLL: drag = id; drag_update(x, y); return;
     case W_TIME: ST.remain = !ST.remain; return;
-    case W_VIS: vismode = (vismode + 1) % 3; ST.vismode = vismode; return;
+    case W_VIS: vismode = (vismode + 1) % (SK.anim ? 4 : 3); ST.vismode = vismode; toast(vismode == 3 ? "Display: animation" : vismode == 2 ? "Display: off" : vismode == 1 ? "Display: oscilloscope" : "Display: spectrum"); return;
     case W_QLIST:
         focus_list = 1;
         if (e->clicks >= 2 && arg < Q.n) { q_play(arg); return; }
@@ -1186,7 +1189,7 @@ int main(int argc, char **argv) {
     if (skinarg) { for (int i = 0; i < NSK; i++) { char n[256]; skin_name(SKN[i], n, sizeof n); if (!strcasecmp(n, skinarg)) snprintf(ST.skin, sizeof ST.skin, "%s", SKN[i]); } }
     if (ST.scale >= 1 && ST.scale <= 4) S = ST.scale;
     else { SDL_DisplayMode dm; S = (SDL_GetDesktopDisplayMode(0, &dm) == 0 && dm.w >= 1600 && dm.h >= 1000) ? 2 : 1; }
-    vismode = ST.vismode % 3;
+    vismode = ST.vismode % 4;
     set_look();
     win = SDL_CreateWindow("LMPlayer", ST.x >= 0 ? ST.x : (int)SDL_WINDOWPOS_CENTERED, ST.y >= 0 ? ST.y : (int)SDL_WINDOWPOS_CENTERED, W1 * S, H1 * S, SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!win) { fprintf(stderr, "lmplayer: %s\n", SDL_GetError()); return 1; }

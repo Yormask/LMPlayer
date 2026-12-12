@@ -517,5 +517,7 @@ if __name__ == '__main__':
     for P in SKINS:
         if only and P['name'] not in only: continue
         P.setdefault('label', '#ffffff')
-        path = os.path.join(out, P['name'] + '.wsz'); build(P, path)
+        path = os.path.join(out, P['name'] + '.wsz')
+        if P.get('builder'): import gen_modern; gen_modern.build(P, path)
+        else: build(P, path)
         print('%-16s %6.0f KB' % (P['name'], os.path.getsize(path) / 1024))

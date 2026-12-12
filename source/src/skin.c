@@ -159,7 +159,7 @@ static bool hexcol(const char *v, Uint32 *out) {
     unsigned r, g, b; if (sscanf(v, "%2x%2x%2x", &r, &g, &b) != 3) return false;
     *out = 0xFF000000 | r << 16 | g << 8 | b; return true;
 }
-static void skin_free(Skin *s) { for (int i = 0; i < 13; i++) if (*slot(s, i)) SDL_FreeSurface(*slot(s, i)); memset(s, 0, sizeof *s); }
+static void skin_free(Skin *s) { for (int i = 0; i < 13; i++) if (*slot(s, i)) SDL_FreeSurface(*slot(s, i)); if (s->anim) SDL_FreeSurface(s->anim); memset(s, 0, sizeof *s); }
 static void parse_texts(Skin *s, ZEnt *z, int nz) {
     ZEnt *vc = zfind(z, nz, "viscolor.txt");
     if (vc) {
@@ -209,6 +209,19 @@ static int load_into(Skin *s, const unsigned char *buf, size_t n, const char *na
         *slot(s, i) = zoom_sheet(img, hd ? hd->d : NULL, hd ? hd->n : 0);
     }
     if (!s->eq) for (int y = 0; y < 19; y++) s->eqline[y] = s->vis[2 + y * 15 / 18];
+    /* a display animation, played where the visualizer is: anim.bmp (frames of 76x16 in a grid), anim@4x.png, anim.txt */
+    ZEnt *ae = zfind(z, nz, "anim.bmp"); if (!ae) ae = zfind(z, nz, "anim.png");
+    SDL_Surface *ai = ae ? load_img(ae->d, ae->n) : NULL;
+    if (ai && ai->w >= 76 && ai->h >= 16) {
+        int cols = ai->w / 76, n = cols * (ai->h / 16), fps = 10; ZEnt *at = zfind(z, nz, "anim.txt");
+        if (at) {
+            const char *p = (const char *)at->d;
+            while (p && *p) { int v; if (sscanf(p, " frames = %d", &v) == 1) n = v; else if (sscanf(p, " fps = %d", &v) == 1) fps = v; p = strchr(p, '\n'); if (p) p++; }
+        }
+        ZEnt *ah = zfind(z, nz, "anim@4x.png");
+        int maxn = cols * (ai->h / 16); s->anim_cols = cols; s->anim_n = n < 1 ? 1 : n > maxn ? maxn : n; s->anim_fps = fps < 1 ? 1 : fps > 30 ? 30 : fps;
+        s->anim = zoom_sheet(ai, ah ? ah->d : NULL, ah ? ah->n : 0);
+    } else if (ai) SDL_FreeSurface(ai);
     for (int i = 0; i < nz; i++) free(z[i].d);
     for (int i = 0; i < nf; i++) free(fz[i].d);
     malloc_trim(0);

@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define RP_VERSION "1.2.5"
+#define RP_VERSION "1.3"
 #define MAXP 4096
 
 /* ---------- utils (media.c) ---------- */
@@ -101,6 +101,8 @@ typedef struct {
     bool numex;
     Uint32 vis[24], eqline[19];
     Uint32 pl_normal, pl_current, pl_bg, pl_sel;
+    SDL_Surface *anim; /* optional display animation (anim.bmp / anim@4x.png): frames of 76x16 in a grid */
+    int anim_n, anim_cols, anim_fps;
     char name[256];
 } Skin;
 extern Skin SK;
