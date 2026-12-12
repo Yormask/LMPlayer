@@ -76,7 +76,8 @@ static int unzip(const unsigned char *b, size_t n, ZEnt *out, int max) {
 static ZEnt *zfind(ZEnt *z, int n, const char *nm) { for (int i = 0; i < n; i++) if (!strcmp(z[i].name, nm)) return &z[i]; return NULL; }
 
 static SDL_Surface *load_img(const unsigned char *d, int n) {
-    SDL_Surface *s = SDL_LoadBMP_RW(SDL_RWFromConstMem(d, n), 1);
+    bool bmp = n > 2 && d[0] == 'B' && d[1] == 'M';
+    SDL_Surface *s = bmp ? SDL_LoadBMP_RW(SDL_RWFromConstMem(d, n), 1) : NULL;
     if (!s) {
         int w, h, c; unsigned char *px = stbi_load_from_memory(d, n, &w, &h, &c, 4); if (!px) return NULL;
         s = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ABGR8888);
@@ -84,8 +85,18 @@ static SDL_Surface *load_img(const unsigned char *d, int n) {
         stbi_image_free(px);
     }
     SDL_Surface *c = SDL_ConvertSurfaceFormat(s, SDL_PIXELFORMAT_ARGB8888, 0); SDL_FreeSurface(s);
-    if (c) SDL_SetSurfaceBlendMode(c, SDL_BLENDMODE_NONE);
+    if (c) {
+        SDL_SetSurfaceBlendMode(c, SDL_BLENDMODE_NONE);
+        if (bmp) for (int y = 0; y < c->h; y++) for (int x = 0; x < c->w; x++) ((Uint32 *)((char *)c->pixels + y * c->pitch))[x] |= 0xFF000000; /* BMP alpha is unreliable */
+    }
     return c;
+}
+/* sheets with see-through pixels (PNG with alpha) are drawn blended, everything else is copied */
+static void set_blend(SDL_Surface *s) {
+    if (!s) return;
+    for (int y = 0; y < s->h; y++) for (int x = 0; x < s->w; x++)
+        if ((((Uint32 *)((char *)s->pixels + y * s->pitch))[x] >> 24) != 255) { SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_BLEND); return; }
+    SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_NONE);
 }
 /* ---------- scaling: area filter for HD sheets, Scale2x/3x for classic pixel art ---------- */
 static SDL_Surface *new_surf(int w, int h) { SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888); if (s) SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_NONE); return s; }
@@ -96,7 +107,7 @@ static SDL_Surface *resample(SDL_Surface *s, int W, int H) {
     double fx = (double)sw / W, fy = (double)sh / H;
     for (int y = 0; y < sh; y++) for (int x = 0; x < W; x++) {
         double a = x * fx, b = a + fx, acc[4] = {0}; int i1 = (int)ceil(b - 1e-9); if (i1 > sw) i1 = sw;
-        for (int i = (int)a; i < i1; i++) { double w = (b < i + 1 ? b : i + 1) - (a > i ? a : i); Uint32 p = PX(s, i, y); for (int c = 0; c < 4; c++) acc[c] += w * (p >> (c * 8) & 255); }
+        for (int i = (int)a; i < i1; i++) { double w = (b < i + 1 ? b : i + 1) - (a > i ? a : i); Uint32 p = PX(s, i, y); double al = (p >> 24) / 255.0; for (int c = 0; c < 3; c++) acc[c] += w * al * (p >> (c * 8) & 255); acc[3] += w * (p >> 24); }
         for (int c = 0; c < 4; c++) t[((size_t)y * W + x) * 4 + c] = (float)(acc[c] / fx);
     }
     for (int y = 0; y < H; y++) {
@@ -104,8 +115,9 @@ static SDL_Surface *resample(SDL_Surface *s, int W, int H) {
         for (int x = 0; x < W; x++) {
             double acc[4] = {0};
             for (int j = (int)a; j < j1; j++) { double w = (b < j + 1 ? b : j + 1) - (a > j ? a : j); for (int c = 0; c < 4; c++) acc[c] += w * t[((size_t)j * W + x) * 4 + c]; }
-            Uint32 p = 0; for (int c = 0; c < 4; c++) { int v = (int)lround(acc[c] / fy); p |= (Uint32)(v < 0 ? 0 : v > 255 ? 255 : v) << (c * 8); }
-            PX(o, x, y) = p | 0xFF000000;
+            double al = acc[3] / fy; Uint32 p = 0;
+            for (int c = 0; c < 3; c++) { int v = al > 0.01 ? (int)lround(acc[c] / fy / (al / 255.0)) : 0; p |= (Uint32)(v < 0 ? 0 : v > 255 ? 255 : v) << (c * 8); }
+            int av = (int)lround(al); PX(o, x, y) = p | (Uint32)(av < 0 ? 0 : av > 255 ? 255 : av) << 24;
         }
     }
     free(t); return o;
@@ -181,8 +193,8 @@ static void parse_texts(Skin *s, ZEnt *z, int nz) {
 }
 static ZEnt *find_sheet(ZEnt *z, int nz, int i, bool *numex, ZEnt **hd) {
     char fn[64]; ZEnt *e;
-    snprintf(fn, sizeof fn, "%s.bmp", SHEETS[i]); e = zfind(z, nz, fn);
-    if (!e) { snprintf(fn, sizeof fn, "%s.png", SHEETS[i]); e = zfind(z, nz, fn); }
+    snprintf(fn, sizeof fn, "%s.png", SHEETS[i]); e = zfind(z, nz, fn);
+    if (!e) { snprintf(fn, sizeof fn, "%s.bmp", SHEETS[i]); e = zfind(z, nz, fn); }
     if (!e && i == 3) { e = zfind(z, nz, "nums_ex.bmp"); if (e) *numex = true; }
     if (!e && i == 8) e = zfind(z, nz, "volume.bmp");
     snprintf(fn, sizeof fn, "%s@4x.png", SHEETS[i]); *hd = e && !*numex ? zfind(z, nz, fn) : NULL;
@@ -206,7 +218,7 @@ static int load_into(Skin *s, const unsigned char *buf, size_t n, const char *na
         if (!img) continue;
         if (i == 3) s->numex = nx;
         if (i == 11) for (int y = 0; y < 19; y++) s->eqline[y] = img->h > 312 ? px_at(img, 115, 294 + y) : s->vis[2 + y * 15 / 18];
-        *slot(s, i) = zoom_sheet(img, hd ? hd->d : NULL, hd ? hd->n : 0);
+        *slot(s, i) = zoom_sheet(img, hd ? hd->d : NULL, hd ? hd->n : 0); set_blend(*slot(s, i));
     }
     if (!s->eq) for (int y = 0; y < 19; y++) s->eqline[y] = s->vis[2 + y * 15 / 18];
     /* a display animation, played where the visualizer is: anim.bmp (frames of 76x16 in a grid), anim@4x.png, anim.txt */

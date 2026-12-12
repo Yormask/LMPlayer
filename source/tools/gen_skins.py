@@ -608,7 +608,7 @@ SKINS += [
       pl=dict(normal='#aaaaaa', current='#ec008c', bg='#0d0d0d', sel='#2a2a2a'), tag='LOWERCASE'),
 ]
 # drawn entirely at high resolution by gen_modern.py (neon, aero) and gen_car.py (car stereo faceplates)
-for _n, _b, _h, _cat in (('Pink Neon', 'neon', 318, 'Modern'), ('Green Neon', 'neon', 138, 'Modern'), ('Red Neon', 'neon', 356, 'Modern'),
+for _n, _b, _h, _cat in (('Blue Neon', 'blueneon', 214, 'Modern'), ('Pink Neon', 'neon', 318, 'Modern'), ('Green Neon', 'neon', 138, 'Modern'), ('Red Neon', 'neon', 356, 'Modern'),
                          ('Aero Sky', 'aero', 208, '2000s classics'), ('Aero Leaf', 'aero', 128, '2000s classics'), ('Aero Blush', 'aero', 330, '2000s classics'),
                          ('Car Stereo Blue', 'car', 205, 'Car stereo'), ('Car Stereo Green', 'car', 122, 'Car stereo'), ('Car Stereo Red', 'car', 0, 'Car stereo'), ('Car Stereo Amber', 'car', 36, 'Car stereo')):
     SKINS.append(dict(name=_n, builder=_b, hue=_h, cat=_cat))
@@ -617,7 +617,7 @@ ORDER = ['Retro Classic', 'Candy Blueberry', 'Candy Tangerine', 'Candy Lime', 'C
          'Aqua Gel', 'Luna Blue', 'Luna Olive', 'Luna Silver', 'Neon Trance', 'Mono LCD', 'Hi-Fi VFD', 'Brushed Metal', 'Click Wheel', 'Royale', 'Royale Noir',
          'Scene Queen', 'Web 2.0 Beta', 'Human Brown', 'Cross Wave', 'Gloss Black', 'Aero Glass', 'Ribbon Blue', 'Frutiger Sky', 'Lowercase',
          'Aero Sky', 'Aero Leaf', 'Aero Blush',
-         'Modern Midnight', 'Modern Snow', 'Modern Frost', 'Modern Coral', 'Pink Neon', 'Green Neon', 'Red Neon',
+         'Modern Midnight', 'Modern Snow', 'Modern Frost', 'Modern Coral', 'Blue Neon', 'Pink Neon', 'Green Neon', 'Red Neon',
          'Car Stereo Blue', 'Car Stereo Green', 'Car Stereo Red', 'Car Stereo Amber',
          'Neon City', 'Night Market', 'Synth Grid', 'Red Ronin']
 _by = {P['name']: P for P in SKINS}

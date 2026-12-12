@@ -169,7 +169,7 @@ static void layout(void) {
     showlib = !ST.mini && ST.show_lib;
     W1 = MW + (showlib ? LW : 0); H1 = showlib ? (y > 348 ? y : 348) : y; libh = H1;
     if (ZM == S) { if (cv_own) SDL_FreeSurface(cv_own); cv_own = NULL; }
-    else if (!cv_own || cv_own->w != W1 * ZM || cv_own->h != H1 * ZM) { if (cv_own) SDL_FreeSurface(cv_own); cv_own = SDL_CreateRGBSurfaceWithFormat(0, W1 * ZM, H1 * ZM, 32, SDL_PIXELFORMAT_ARGB8888); }
+    else if (!cv_own || cv_own->w != W1 * ZM || cv_own->h != H1 * ZM) { if (cv_own) SDL_FreeSurface(cv_own); cv_own = SDL_CreateRGBSurfaceWithFormat(0, W1 * ZM, H1 * ZM, 32, SDL_PIXELFORMAT_ARGB8888); if (cv_own) SDL_SetSurfaceBlendMode(cv_own, SDL_BLENDMODE_NONE); }
     if (win) { int w, h; SDL_GetWindowSize(win, &w, &h); if (w != W1 * S || h != H1 * S) SDL_SetWindowSize(win, W1 * S, H1 * S); }
     dirty = true;
 }

@@ -1,7 +1,7 @@
-# LMPlayer 1.3 (Linux)
+# LMPlayer 1.3.1 (Linux)
 
 A tiny skinnable music player in the style of the 2000s desktop jukeboxes. It's one
-20 MB program (all 48 skins are inside it) that uses about 15–30 MB of RAM: no browser, no Electron.
+22 MB program (all 49 skins are inside it) that uses about 15–30 MB of RAM: no browser, no Electron.
 
 ## Run it
 
@@ -38,13 +38,13 @@ Sound goes through PulseAudio or PipeWire, or ALSA if neither is running.
 
 ## Skins
 
-48 original skins are built into the program, grouped in the skin menu:
+49 original skins are built into the program, grouped in the skin menu:
 
 * **2000s classics** (33): Retro Classic, Candy Blueberry, Tangerine, Lime, Grape and Strawberry, Digital Rain,
   Homepage 2000, Classic Gray, Y2K Chrome, Aqua Gel, Luna Blue, Olive and Silver, Neon Trance, Mono LCD, Hi-Fi VFD,
   Brushed Metal, Click Wheel, Royale, Royale Noir, Scene Queen, Web 2.0 Beta, Human Brown, Cross Wave, Gloss Black,
   Aero Glass, Ribbon Blue, Frutiger Sky, Lowercase, and the frosted-glass Aero Sky, Aero Leaf and Aero Blush
-* **Modern** (7): Modern Midnight, Snow, Frost and Coral, and Pink Neon, Green Neon and Red Neon
+* **Modern** (8): Modern Midnight, Snow, Frost and Coral, and Blue Neon, Pink Neon, Green Neon and Red Neon
   (black glass with sweeping light streaks)
 * **Car stereo** (4): Car Stereo Blue, Green, Red and Amber: a chrome-and-black faceplate with backlit keys and a
   dot-matrix display that plays an animation while music plays (a night city drive, the ocean, a race and an orbiting
@@ -54,6 +54,9 @@ Sound goes through PulseAudio or PipeWire, or ALSA if neither is running.
 
 Skins you make can have an animation too: add `anim.bmp` (frames of 76×16 pixels side by side, in rows), optionally
 `anim@4x.png` for the smooth look and `anim.txt` with `frames=` and `fps=` lines.
+
+A skin can also use PNG sheets instead of BMPs (`volume.png`, `posbar.png`, …). LMPlayer takes the PNG when both are
+there, and keeps its see-through parts: that is how the slider knobs show only the knob, with the slider behind it.
 
 * Press **T** (Shift+T backwards), or click the **O** on the little strip at the left of the main window
   (or right-click any title bar) for the skin menu.
@@ -136,8 +139,15 @@ See `source/Makefile` (needs a C compiler and SDL2 development files):
 
 The built-in skins are in `source/skins.pack`. `source/tools/` has the scripts that draw them
 (Python 3 with Pillow and cairocffi, and the DejaVu and Inter fonts): `gen_hd.py` writes each skin's pixel-art
-and high-resolution sheets (`gen_modern.py` and `gen_car.py` draw the Neon, Aero and car-stereo families),
+and high-resolution sheets (`gen_modern.py` and `gen_car.py` draw the Neon, Aero and car-stereo families, `gen_blueneon.py` draws Blue Neon),
 `mkpack.py` bundles them.
+
+## What's new in 1.3.1
+
+* New skin: Blue Neon, black with sweeping blue light streaks and glass buttons (in the Modern group).
+* The knobs on the sliders (position, volume, balance, equalizer, playlist scroll) no longer sit on a dark or white box
+  in the Neon, Aero and car-stereo skins: only the knob is drawn, over the slider.
+* Skins can have see-through parts: PNG sheets keep their transparency.
 
 ## What's new in 1.3
 

@@ -8,7 +8,7 @@
 Each skin is a palette entry in gen_skins.SKINS with builder='neon' | 'aero' | 'car' and a hue.
 The pixel-look sheets are the same art reduced to 1x, with the classic pixel font for the small displays.
 """
-import colorsys, math, os, random, sys, zipfile
+import colorsys, io, math, os, random, sys, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cairocffi as cairo
 from PIL import Image, ImageDraw
@@ -48,7 +48,9 @@ def rpath(img, x, y, w, h, r): img.rrect_path(x, y, w, h, max(.01, min(r, w / 2,
 
 
 def to_pil(cv):
+    """The sheet as a PIL image: RGB, or RGBA when it has see-through parts."""
     cv.s.flush()
+    if cv.alpha: return Image.frombuffer('RGBA', (cv.w * K, cv.h * K), bytes(cv.s.get_data()), 'raw', 'BGRa', cv.s.get_stride(), 1).copy()
     return Image.frombuffer('RGB', (cv.w * K, cv.h * K), bytes(cv.s.get_data()), 'raw', 'BGRX', cv.s.get_stride(), 1).copy()
 
 
@@ -339,19 +341,19 @@ def make_monoster(S):
     return img
 
 def thumb(S, w, h, pressed=False):
-    t = Cv(w, h, S.slot)
+    t = Cv(w, h, alpha=True)
     if w > 20: S.pill(t, 3, h / 2 - 1.8, w - 6, 3.6, pressed)
     else: S.knob(t, w / 2, h / 2, min(w, h) / 2 - 1.6, pressed)
     return t
 
 def make_posbar(S):
-    img = Cv(307, 10, S.slot); img.paste(S.crop('main', 16, 72, 248, 10), 0, 0)
+    img = Cv(307, 10, S.slot, alpha=True); img.paste(S.crop('main', 16, 72, 248, 10), 0, 0)
     S.panel(img, 0, 0, 248, 10, 2.5, S.slot, S.edge); img.frect(6, 4.75, 236, .5, getattr(S, 'track', S.edge))
-    img.paste(thumb(S, 29, 10), 248, 0); img.paste(thumb(S, 29, 10, True), 278, 0)
+    img.put(thumb(S, 29, 10), 248, 0); img.put(thumb(S, 29, 10, True), 278, 0)
     return img
 
 def make_volume(S, bal=False):
-    P = S.P; img = Cv(68, 433, S.slot)
+    P = S.P; img = Cv(68, 433, S.slot, alpha=True)
     for i in range(28):
         t = i / 27; f = S.crop('main', 168 if bal else 107, 57, 68, 15)
         x0, x1 = (9, 47) if bal else (0, 68); S.panel(f, x0 + .5, 1, x1 - x0 - 1, 11, 5.5, S.slot, S.edge)
@@ -359,7 +361,7 @@ def make_volume(S, bal=False):
         a, b = (28 - t * 14, 28 + t * 14) if bal else (6, 6 + t * 56)
         if b - a > .3: S.fill_bar(f, a, 5.6, b - a, 1.8, P['acc'][0], P['acc'][1])
         img.paste(f, 0, i * 15)
-    img.paste(thumb(S, 14, 11), 15, 422); img.paste(thumb(S, 14, 11, True), 0, 422)
+    img.put(thumb(S, 14, 11), 15, 422); img.put(thumb(S, 14, 11, True), 0, 422)
     return img
 
 LED_AT = {('REP', 28): ('main', 210, 89), ('SHUFFLE', 47): ('main', 164, 89), ('EQ', 23): ('main', 219, 58), ('PL', 23): ('main', 242, 58),
@@ -379,7 +381,7 @@ def make_shufrep(S):
     return img
 
 def make_eqmain(S, tb):
-    P = S.P; img = Cv(275, 315, P['lcd_bg']); bg = S.crop('eq', 0, 0, 275, 116)
+    P = S.P; img = Cv(275, 315, P['lcd_bg'], alpha=True); bg = S.crop('eq', 0, 0, 275, 116)
     S.lcd(bg, 85, 16, 115, 21, 2.5)
     for x in [21] + [78 + 18 * i for i in range(10)]: S.panel(bg, x - .5, 37.5, 15, 63, 3, S.slot, S.edge)
     S.label(bg, 28, 105, 'preamp', 'center')
@@ -398,7 +400,7 @@ def make_eqmain(S, tb):
         S.fill_bar(f, 6.1, top, 1.8, 59.5 - top, vc[0], vc[-1], vertical=True)
         f.frect(4, 31.25, 6, .5, getattr(S, 'tick', S.edge))
         img.paste(f, 13 + (i % 14) * 15, 164 + (i // 14) * 65)
-    img.paste(thumb(S, 11, 11), 0, 164); img.paste(thumb(S, 11, 11, True), 0, 176)
+    img.put(thumb(S, 11, 11), 0, 164); img.put(thumb(S, 11, 11, True), 0, 176)
     for pr in (0, 1):
         b = S.button(44, 12, pr, False, ('eq', 217, 18)); text(b, 22, 4.1, 'presets', S.btn_text_col(False), cap=3.8, anchor='center', track=.5, font=S.label_font); img.paste(b, 224, 164 + pr * 12)
     g = Cv(113, 19, P['lcd_bg'])
@@ -409,13 +411,13 @@ def make_eqmain(S, tb):
     return img
 
 def make_pledit(S, tb):
-    P = S.P; img = Cv(280, 186, S.pl_fill())
+    P = S.P; img = Cv(280, 186, S.pl_fill(), alpha=True)
     for sel, y in ((True, 0), (False, 21)):
         img.paste(S.pl_top(25, sel), 0, y); img.paste(S.pl_top(100, sel, 'Playlist'), 26, y); img.paste(S.pl_top(25, sel), 127, y); img.paste(S.pl_top(25, sel), 153, y)
     img.paste(S.caption('x', False), 153 + 14, 3); img.paste(S.caption('x', True), 52, 42)
     l = Cv(12, 29, S.pl_fill()); l.frect(0, 0, .5, 29, S.edge); img.paste(l, 0, 42)
     r = Cv(20, 29, S.pl_fill()); r.frect(19.5, 0, .5, 29, S.edge); r.frect(5, 0, 9, 29, S.slot); r.frect(9.25, 0, .5, 29, getattr(S, 'track', S.edge)); img.paste(r, 31, 42)
-    img.paste(thumb(S, 8, 18), 52, 53); img.paste(thumb(S, 8, 18, True), 61, 53)
+    img.put(thumb(S, 8, 18), 52, 53); img.put(thumb(S, 8, 18, True), 61, 53)
     def bottom(w, kind):
         b = Cv(w, 38); S.pl_bottom_bg(b, w)
         if kind == 'l':
@@ -444,12 +446,16 @@ def sheets(S):
 def write_wsz(P, hd, px, out, extra=None):
     """1x sheets (reduced from the HD art unless given), the HD sheets, colours and any extra files."""
     for n, cv in hd.items():
-        if n not in px: px[n] = to_pil(cv).reduce(K)
+        if n not in px: px[n] = to_pil(cv).convert('RGBa').reduce(K).convert('RGBA') if cv.alpha else to_pil(cv).reduce(K)
     cols = [P['lcd_bg'], P['lcd_dim']] + P['vis'] + P['osc'] + [P['peak']]
     viscolor = '\r\n'.join('%d,%d,%d, // %d' % (*C(c), i) for i, c in enumerate(cols)) + '\r\n'
     pl = P['pl']; pledit = '[Text]\r\nNormal=%s\r\nCurrent=%s\r\nNormalBG=%s\r\nSelectedBG=%s\r\nFont=Arial\r\n' % (pl['normal'], pl['current'], pl['bg'], pl['sel'])
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-        for n, im in px.items(): z.writestr(n + '.bmp', G1.save_bmp(im))
+        for n, im in px.items():
+            if im.mode == 'RGBA':  # see-through parts: a PNG for LMPlayer, and a flat BMP for other players
+                buf = io.BytesIO(); im.save(buf, 'PNG'); z.writestr(n + '.png', buf.getvalue())
+                flat = Image.new('RGBA', im.size, (0, 0, 0, 255)); flat.alpha_composite(im); im = flat.convert('RGB')
+            z.writestr(n + '.bmp', G1.save_bmp(im))
         z.writestr('viscolor.txt', viscolor); z.writestr('pledit.txt', pledit)
         z.writestr('readme.txt', '%s\r\nAn original skin made for LMPlayer.\r\nFree to use, share and remix.\r\n' % P['name'])
         for n, cv in hd.items(): z.writestr('%s@4x.png' % n, cv.png(), compress_type=zipfile.ZIP_STORED)
@@ -457,6 +463,8 @@ def write_wsz(P, hd, px, out, extra=None):
 
 
 def build(P, out):
+    if P['builder'] == 'blueneon':  # its own drawing code, kept in a separate process
+        import subprocess; subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gen_blueneon.py'), out], check=True, stdout=subprocess.DEVNULL); return
     if P['builder'] == 'car':
         import gen_car; return gen_car.build(P, out)
     cls = {'neon': Neon, 'aero': Aero}[P['builder']]; P.update(cls.palette(P['name'], P['hue'], P.get('cat', '')))

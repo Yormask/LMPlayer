@@ -28,9 +28,9 @@ def rgb(c):
 
 class Cv:
     """A sprite sheet drawn in skin-pixel coordinates at K times the resolution."""
-    def __init__(self, w, h, fill=None):
-        self.w, self.h = w, h
-        self.s = cairo.ImageSurface(cairo.FORMAT_RGB24, w * K, h * K)
+    def __init__(self, w, h, fill=None, alpha=False):
+        self.w, self.h, self.alpha = w, h, alpha
+        self.s = cairo.ImageSurface(cairo.FORMAT_ARGB32 if alpha else cairo.FORMAT_RGB24, w * K, h * K)
         self.c = cairo.Context(self.s); self.c.scale(K, K)
         fo = cairo.FontOptions(); fo.set_antialias(cairo.ANTIALIAS_GRAY); fo.set_hint_style(cairo.HINT_STYLE_NONE); fo.set_hint_metrics(cairo.HINT_METRICS_OFF)
         self.c.set_font_options(fo)
@@ -74,6 +74,9 @@ class Cv:
         c.set_line_width(w); c.set_line_cap(cap); c.set_line_join(cairo.LINE_JOIN_ROUND); self.src(col, a); c.stroke()
     def paste(self, o, x, y):
         c = self.c; c.save(); c.identity_matrix(); c.set_source_surface(o.s, x * K, y * K)
+        c.rectangle(x * K, y * K, o.w * K, o.h * K); c.fill(); c.restore()
+    def put(self, o, x, y):  # replace the area with o, see-through parts included
+        c = self.c; c.save(); c.identity_matrix(); c.set_operator(cairo.OPERATOR_SOURCE); c.set_source_surface(o.s, x * K, y * K)
         c.rectangle(x * K, y * K, o.w * K, o.h * K); c.fill(); c.restore()
     def crop(self, x0, y0, x1, y1):
         n = Cv(x1 - x0, y1 - y0); n.paste(self, -x0, -y0); return n
