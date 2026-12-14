@@ -104,6 +104,7 @@ bool audio_init(void) {
     ma_device_config c = ma_device_config_init(ma_device_type_playback);
     c.playback.format = ma_format_f32; c.playback.channels = 2; c.sampleRate = 0;
     c.dataCallback = cb; c.performanceProfile = ma_performance_profile_conservative;
+    c.aaudio.usage = ma_aaudio_usage_media; c.aaudio.contentType = ma_aaudio_content_type_music; /* Android: music volume, music routing */
     dev_ok = ma_device_init(NULL, &c, &dev) == MA_SUCCESS;
     if (!dev_ok) fprintf(stderr, "lmplayer: no audio device found, running silent\n");
     audio_set_eq(eq_state, eq_pre, eq_b);

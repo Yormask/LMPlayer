@@ -17,12 +17,17 @@ static SDL_Surface **slot(Skin *s, int i) {
     return a[i];
 }
 
-/* ---------- the built-in skins, linked into the binary ---------- */
+/* ---------- the built-in skins: linked into the binary on Linux, an asset of the APK on Android ---------- */
+#ifdef __ANDROID__
+static const unsigned char *pack_p, *pack_e;
+#else
 #ifndef SKINPACK
 #define SKINPACK "build/skins.pack"
 #endif
 __asm__(".section .rodata\n.balign 16\n.global lm_skinpack\nlm_skinpack:\n.incbin \"" SKINPACK "\"\n.global lm_skinpack_end\nlm_skinpack_end:\n.byte 0\n.previous\n");
 extern const unsigned char lm_skinpack[], lm_skinpack_end[];
+static const unsigned char *pack_p = lm_skinpack, *pack_e = lm_skinpack_end;
+#endif
 typedef struct { char name[64], group[32]; const unsigned char *d; size_t n; } Builtin;
 static Builtin BI[96];
 static int NBI = -1;
@@ -30,7 +35,8 @@ static uint32_t le32(const unsigned char *b) { return b[0] | b[1] << 8 | b[2] <<
 static uint16_t le16(const unsigned char *b) { return b[0] | b[1] << 8; }
 static void pack_init(void) {
     if (NBI >= 0) return;
-    NBI = 0; const unsigned char *p = lm_skinpack, *e = lm_skinpack_end;
+    NBI = 0; const unsigned char *p = pack_p, *e = pack_e;
+    if (!p || !e) return;
     if (e - p < 8 || (memcmp(p, "LMSP", 4) && memcmp(p, "LMS2", 4))) return;
     bool v2 = !memcmp(p, "LMS2", 4); int n = (int)le32(p + 4); p += 8;
     for (int i = 0; i < n && NBI < 96 && p + 6 <= e; i++) {
@@ -43,6 +49,7 @@ static void pack_init(void) {
     }
 }
 int skin_builtin_count(void) { pack_init(); return NBI; }
+void skin_set_pack(const unsigned char *p, size_t n) { pack_p = p; pack_e = p ? p + n : NULL; NBI = -1; }
 const char *skin_builtin_name(int i) { pack_init(); return i >= 0 && i < NBI ? BI[i].name : ""; }
 const char *skin_builtin_group(int i) { pack_init(); return i >= 0 && i < NBI ? BI[i].group : ""; }
 static const Builtin *builtin(const char *name) { pack_init(); for (int i = 0; i < NBI; i++) if (!strcasecmp(BI[i].name, name)) return &BI[i]; return NULL; }
@@ -159,8 +166,10 @@ static SDL_Surface *zoom_sheet(SDL_Surface *base, const unsigned char *hd, int h
         if (h) SDL_FreeSurface(h);
     }
     if (ZM <= 1) return base;
-    SDL_Surface *o = ZM == 3 ? scale3x(base) : scale2x(base);
-    if (o && ZM == 4) { SDL_Surface *o2 = scale2x(o); SDL_FreeSurface(o); o = o2; }
+    /* Scale2x/3x up to 2, 3, 4 or 6 times; anything else (5 on a 1440-wide phone) is resampled from the nearest one below */
+    SDL_Surface *o = ZM % 3 == 0 ? scale3x(base) : scale2x(base);
+    if (o && (ZM == 6 || ZM >= 4 && ZM % 3)) { SDL_Surface *o2 = scale2x(o); SDL_FreeSurface(o); o = o2; }
+    if (o && o->w != base->w * ZM) { SDL_Surface *o2 = resample(o, base->w * ZM, base->h * ZM); SDL_FreeSurface(o); o = o2; }
     if (!o) return base;
     SDL_FreeSurface(base); return o;
 }
@@ -236,7 +245,9 @@ static int load_into(Skin *s, const unsigned char *buf, size_t n, const char *na
     } else if (ai) SDL_FreeSurface(ai);
     for (int i = 0; i < nz; i++) free(z[i].d);
     for (int i = 0; i < nf; i++) free(fz[i].d);
+#ifdef __GLIBC__
     malloc_trim(0);
+#endif
     return have;
 }
 bool skin_load_builtin(const char *name) {
@@ -347,15 +358,25 @@ typedef struct { int cp, px, used, w, h, xo, yo, adv; unsigned char *bm; } Gl;
 #define GC 4096
 static Gl gc[GC];
 static int gc_n;
-static bool try_font(const char *p) {
-    FILE *f = fopen(p, "rb"); if (!f) return false;
-    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-    unsigned char *b = malloc(n); bool ok = fread(b, 1, n, f) == (size_t)n; fclose(f);
+static bool use_font(unsigned char *b, bool ok) { /* takes b; needs Cyrillic */
     int off = ok ? stbtt_GetFontOffsetForIndex(b, 0) : -1;
     if (off < 0 || !stbtt_InitFont(&F, b, off) || !stbtt_FindGlyphIndex(&F, 0x0416)) { free(b); return false; }
     fontbuf = b; return true;
 }
+static bool try_font(const char *p) {
+    FILE *f = fopen(p, "rb"); if (!f) return false;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    unsigned char *b = malloc(n > 0 ? n : 1); bool ok = n > 0 && fread(b, 1, n, f) == (size_t)n; fclose(f);
+    return use_font(b, ok);
+}
 bool ttf_init(void) {
+#ifdef __ANDROID__
+    /* the APK carries DejaVu Sans, so text and the ▸ ▾ ✓ ♪ marks look the same as on the desktop; Roboto if it is missing */
+    { unsigned char *b; size_t n; if (android_asset("DejaVuSans.ttf", &b, &n) && use_font(b, n > 0)) return ttf_ok = true; }
+    static const char *A[] = {"/system/fonts/Roboto-Regular.ttf", "/system/fonts/RobotoStatic-Regular.ttf", "/system/fonts/NotoSans-Regular.ttf", "/system/fonts/DroidSans.ttf", NULL};
+    for (int i = 0; A[i]; i++) if (try_font(A[i])) return ttf_ok = true;
+    return false;
+#endif
     static const char *C[] = {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/google-noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",

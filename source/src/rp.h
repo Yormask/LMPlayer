@@ -127,7 +127,8 @@ int ttf_draw(SDL_Surface *dst, int x, int y, const char *utf8, Uint32 color, int
 int ttf_width(const char *utf8, int px);
 
 /* ---------- media keys and MPRIS (mkeys.c) ---------- */
-enum { MK_PLAYPAUSE = 1, MK_PLAY, MK_PAUSE, MK_STOP, MK_NEXT, MK_PREV, MK_SEEK_REL, MK_SEEK_ABS, MK_VOLUME, MK_VOL_STEP, MK_MUTE, MK_SHUFFLE, MK_LOOP, MK_RAISE, MK_QUIT, MK_OPEN };
+enum { MK_PLAYPAUSE = 1, MK_PLAY, MK_PAUSE, MK_STOP, MK_NEXT, MK_PREV, MK_SEEK_REL, MK_SEEK_ABS, MK_VOLUME, MK_VOL_STEP, MK_MUTE, MK_SHUFFLE, MK_LOOP, MK_RAISE, MK_QUIT, MK_OPEN,
+       MK_RESCAN /* Android: storage permission granted, read the music folder again */ };
 typedef struct { int status; /* 0 stopped, 1 playing, 2 paused */ int index, count, vol, shuffle, repeat; double pos, len; const Track *t; } NowPlaying;
 void app_now_playing(NowPlaying *np);                   /* main.c */
 void app_media_cmd(int cmd, double arg, const char *s); /* main.c */
@@ -138,3 +139,15 @@ void mkeys_update(void);
 void mkeys_shutdown(void);
 const char *mkeys_status(void);
 int mkeys_other_instance(char **paths, int n); /* 1: handed the files to the LMPlayer already open; 2: closed an older open copy; 0: none open */
+
+/* ---------- skins built into the program: linked in on Linux, an APK asset on Android ---------- */
+void skin_set_pack(const unsigned char *p, size_t n);
+
+/* ---------- Android (android.c) ---------- */
+#ifdef __ANDROID__
+const char *android_files_dir(void);    /* the app's private folder: settings, playlists, skins */
+const char *android_storage_root(void); /* shared storage, /storage/emulated/0 */
+void android_map_pack(void);            /* points the skin code at assets/skins.pack */
+bool android_asset(const char *name, unsigned char **data, size_t *n); /* whole asset in memory (free() it) */
+void android_pick_skin(void);           /* system file picker; the chosen skin comes back as an MK_OPEN */
+#endif
