@@ -3,6 +3,12 @@
 A tiny skinnable music player in the style of the 2000s desktop jukeboxes. It's one
 22 MB program (all 49 skins are inside it) that uses about 15–30 MB of RAM: no browser, no Electron.
 
+![LMPlayer on the desktop with the Red Neon skin: player, equalizer, play list and music library](screenshots/desktop.png)
+
+On a phone (the Android version is on the `android` branch): Blue Neon, Car Stereo Red and Retro Classic.
+
+![LMPlayer on an Android phone in three skins: the play list, the library, and the menu you get by long-pressing a song](screenshots/android.png)
+
 ## Run it
 
     ./lmplayer
