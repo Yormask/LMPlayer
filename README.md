@@ -148,6 +148,13 @@ The built-in skins are in `source/skins.pack`. `source/tools/` has the scripts t
 and high-resolution sheets (`gen_modern.py` and `gen_car.py` draw the Neon, Aero and car-stereo families, `gen_blueneon.py` draws Blue Neon),
 `mkpack.py` bundles them.
 
+## Android
+
+The `android` folder builds LMPlayer as an Android app (APK) from the same C code and skins. On a phone the player,
+the equalizer and the play list or library stack up on one screen, with touch controls (tap a song to play it,
+long-press for its menu). It plays in the background, with notification, lock screen and headset controls.
+See `android/README.md` to build it with Android Studio or `./gradlew assembleDebug`.
+
 ## What's new in 1.3.1
 
 * New skin: Blue Neon, black with sweeping blue light streaks and glass buttons (in the Modern group).

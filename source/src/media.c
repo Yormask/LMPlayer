@@ -22,6 +22,9 @@ void mkdirs(const char *p) {
 }
 static char CFG[MAXP], DATA[MAXP], EXE[MAXP];
 const char *cfg_dir(void) {
+#ifdef __ANDROID__
+    if (!CFG[0]) { snprintf(CFG, sizeof CFG, "%s/config", android_files_dir()); mkdirs(CFG); char p[MAXP]; snprintf(p, sizeof p, "%s/playlists", CFG); mkdirs(p); }
+#endif
     if (!CFG[0]) {
         const char *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
         char old[MAXP];
@@ -33,6 +36,9 @@ const char *cfg_dir(void) {
     return CFG;
 }
 const char *data_dir(void) {
+#ifdef __ANDROID__
+    if (!DATA[0]) { snprintf(DATA, sizeof DATA, "%s", android_files_dir()); char p[MAXP]; snprintf(p, sizeof p, "%s/skins", DATA); mkdirs(p); }
+#endif
     if (!DATA[0]) {
         const char *x = getenv("XDG_DATA_HOME"), *h = getenv("HOME");
         char old[MAXP];
@@ -73,8 +79,12 @@ int utf8_put(char *o, int cp) {
     o[0] = 0xF0 | (cp >> 18); o[1] = 0x80 | ((cp >> 12) & 63); o[2] = 0x80 | ((cp >> 6) & 63); o[3] = 0x80 | (cp & 63); return 4;
 }
 void run_detached(const char *prog, const char *arg) {
+#ifdef __ANDROID__
+    (void)prog; (void)arg; /* no desktop helpers to start on a phone */
+#else
     pid_t pid; char *argv[] = {(char *)prog, (char *)arg, NULL};
     posix_spawnp(&pid, prog, NULL, NULL, argv, environ);
+#endif
 }
 
 /* ---------- track lists ---------- */
@@ -456,7 +466,11 @@ bool pls_rename(int i, const char *name) {
 Settings ST = {.scale = 0, .look = 1, .mediakeys = 1, .vol = 80, .eq_on = 1, .show_eq = 1, .show_pl = 1, .show_lib = 1, .x = -1, .y = -1};
 void settings_load(void) {
     char p[MAXP]; snprintf(p, sizeof p, "%s/settings.ini", cfg_dir());
+#ifdef __ANDROID__
+    snprintf(ST.music, sizeof ST.music, "%s/Music", android_storage_root()); if (!is_dir(ST.music)) snprintf(ST.music, sizeof ST.music, "%s", android_storage_root());
+#else
     const char *h = getenv("HOME"); if (h) { snprintf(ST.music, sizeof ST.music, "%s/Music", h); if (!is_dir(ST.music)) ST.music[0] = 0; }
+#endif
     FILE *f = fopen(p, "r"); if (!f) return;
     char line[MAXP + 64];
     while (fgets(line, sizeof line, f)) {

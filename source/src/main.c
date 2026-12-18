@@ -16,8 +16,8 @@
 #define EH 116
 #define PH 232
 #define LW 480
-#define RH 13
 #define CLAMP(v, a, b) ((v) < (a) ? (a) : (v) > (b) ? (b) : (v))
+static int RH = 13; /* list row height (taller on a phone, for fingers) */
 
 static const char *PRESETN[] = {"Flat", "Classical", "Club", "Dance", "Full Bass", "Full Bass & Treble", "Full Treble", "Headphones", "Large Hall", "Live", "Party", "Pop", "Reggae", "Rock", "Ska", "Soft", "Soft Rock", "Techno"};
 static const float PRESETV[][10] = {{0}, {0, 0, 0, 0, 0, 0, -7, -7, -7, -9.5}, {0, 0, 8, 5.5, 5.5, 5.5, 3, 0, 0, 0}, {9.5, 7, 2.5, 0, 0, -5.5, -7, -7, 0, 0}, {-8, 9.5, 9.5, 5.5, 1.5, -4, -8, -10.5, -11, -11}, {7, 5.5, 0, -7, -5, 1.5, 8, 11, 12, 12},
@@ -30,6 +30,19 @@ static SDL_Surface *cv, *cv_own; /* cv: what the skin is drawn on (the window it
 static int S = 2, W1, H1, eq_y = -1, pl_y = -1, libh;
 static bool showlib, quit, dirty = true;
 static Uint32 DLG_EVENT;
+/* phone: one portrait screen (main, equalizer, then the playlist or the library filling the rest), touch controls.
+   Everything is drawn into fb, which the GPU scales to the screen. Always on Android; --phone WxH tries it on a desktop. */
+static int PHONE, phone_w = 1080, phone_h = 2340;
+static SDL_Renderer *ren;
+static SDL_Texture *tex;
+static SDL_Surface *fb;
+static bool in_bg; /* Android: the app is in the background (no drawing, the music goes on) */
+static bool rescan_pending;
+static int ph = PH;                         /* playlist height */
+static int lx0 = MW, ly0, lw = LW;          /* library position and width */
+static bool compact;                        /* the phone's library page: no sidebar, views in a menu */
+static int ltx = 118, ltw = LW - 22 - 118;  /* library table left edge and width */
+static int tbh = 12, hdy = 39, lr0 = 53;    /* library toolbar height, header row, first song row */
 
 /* ---------- play queue ---------- */
 static TrackList Q;
@@ -47,7 +60,7 @@ static char **FOLD; static int *FOLDN, NFOLD;
 /* ---------- ui state ---------- */
 enum { W_NONE, B_OPT, B_MIN, B_SHADE, B_CLOSE, B_CLO, B_CLA, B_CLI, B_CLD, B_CLV, B_PREV, B_PLAY, B_PAUSE, B_STOP, B_NEXT, B_EJECT, B_SHUF, B_REP, B_EQ, B_PL, W_VOL, W_BAL, W_POS, W_TIME, W_VIS,
        B_EQON, B_AUTO, B_PRESETS, B_EQX, W_EQB, B_PLX, W_QLIST, W_QSCROLL, B_PADD, B_PREM, B_PSEL, B_PMISC, B_PLIST, B_PMINI,
-       B_LX, B_LFOLD, W_SEARCH, W_SIDE, W_LHEAD, W_LROWS, W_LSCROLL, B_LADD, B_LREM, B_LSEL, B_LMISC, B_LLIST };
+       B_LX, B_LFOLD, W_SEARCH, W_SIDE, W_LHEAD, W_LROWS, W_LSCROLL, B_LADD, B_LREM, B_LSEL, B_LMISC, B_LLIST, W_VIEWSEL };
 static int pressed, press_arg, drag, drag_arg, mx, my, dragpos;
 static bool auto_on;
 static float bars[19], peaks[19];
@@ -56,6 +69,8 @@ static char marq[1024]; static int marq_off, marq_w; static Uint32 marq_t;
 static char toast_msg[512]; static Uint32 toast_until;
 typedef struct { bool on, fresh; int purpose, pl; char buf[256]; } Edit;
 static Edit ED;
+static void text_on(void); /* shows the on-screen keyboard on a phone */
+static char ime_comp[64];  /* text the keyboard is still composing */
 enum { E_RENAME = 1, E_NEWPL, E_PATH, E_SAVEQ };
 /* row drag */
 static int rdrag_src; /* 1 queue, 2 library */
@@ -86,7 +101,13 @@ static void xdg_dir(const char *key, const char *fallback, char *o, int n) {
     }
     fclose(f);
 }
-static void downloads_dir(char *o, int n) { xdg_dir("XDG_DOWNLOAD_DIR", "Downloads", o, n); }
+static void downloads_dir(char *o, int n) {
+#ifdef __ANDROID__
+    snprintf(o, n, "%s/Download", android_storage_root());
+#else
+    xdg_dir("XDG_DOWNLOAD_DIR", "Downloads", o, n);
+#endif
+}
 static bool is_skin_name(const char *name) { const char *x = strrchr(name, '.'); return x && (!strcasecmp(x, ".wsz") || !strcasecmp(x, ".zip")); }
 /* downloaded skins: .wsz files, and .zip files that turn out to be skins, in Downloads (and its subfolders) and on the Desktop */
 static void find_downloaded(const char *dir, int depth) {
@@ -123,7 +144,12 @@ static void skins_scan(void) {
         closedir(dd); (void)t;
     }
     if (NSK > NBUILTIN) qsort(SKN + NBUILTIN, NSK - NBUILTIN, sizeof(char *), cmp_cstr);
-    char dl[MAXP], dt[MAXP]; downloads_dir(dl, sizeof dl); xdg_dir("XDG_DESKTOP_DIR", "Desktop", dt, sizeof dt);
+    char dl[MAXP], dt[MAXP]; downloads_dir(dl, sizeof dl);
+#ifdef __ANDROID__
+    snprintf(dt, sizeof dt, "%s", dl);
+#else
+    xdg_dir("XDG_DESKTOP_DIR", "Desktop", dt, sizeof dt);
+#endif
     find_downloaded(dl, 2); if (strcmp(dt, dl)) find_downloaded(dt, 0);
     if (NDL > 1) qsort(DLS, NDL, sizeof(char *), cmp_cstr);
 }
@@ -162,26 +188,57 @@ static void cycle_skin(int d) {
 }
 
 /* ---------- layout ---------- */
+/* phone: the scale that makes the 275-wide player fill the screen width, and the height in skin units */
+static void phone_metrics(void) {
+    int sw = phone_w, sh = phone_h, w, h;
+    if (ren && SDL_GetRendererOutputSize(ren, &w, &h) == 0 && w > 0 && h > 0) { sw = w; sh = h; }
+    S = CLAMP((int)lround(sw / (double)MW), 1, 6);
+    W1 = MW; H1 = (int)((long)sh * MW / sw); if (H1 < MH + 140) H1 = MH + 140;
+}
 static void layout(void) {
     int y = MH; eq_y = pl_y = -1;
-    if (!ST.mini && ST.show_eq) { eq_y = y; y += EH; }
-    if (!ST.mini && ST.show_pl) { pl_y = y; y += PH; }
-    showlib = !ST.mini && ST.show_lib;
-    W1 = MW + (showlib ? LW : 0); H1 = showlib ? (y > 348 ? y : 348) : y; libh = H1;
+    if (PHONE) {
+        if (ST.show_eq && H1 - MH - EH >= 170) { eq_y = y; y += EH; }
+        showlib = ST.show_lib; ph = libh = H1 - y;
+        if (showlib) { lx0 = 0; ly0 = y; lw = MW; compact = true; } else pl_y = y;
+    } else {
+        if (!ST.mini && ST.show_eq) { eq_y = y; y += EH; }
+        if (!ST.mini && ST.show_pl) { pl_y = y; y += PH; }
+        showlib = !ST.mini && ST.show_lib; ph = PH;
+        W1 = MW + (showlib ? LW : 0); H1 = showlib ? (y > 348 ? y : 348) : y; libh = H1;
+        lx0 = MW; ly0 = 0; lw = LW; compact = false;
+    }
+    ltx = compact ? 14 : 118; ltw = lw - 22 - ltx; tbh = compact ? 18 : 12; hdy = compact ? 44 : 39; lr0 = compact ? 61 : 53;
     if (ZM == S) { if (cv_own) SDL_FreeSurface(cv_own); cv_own = NULL; }
     else if (!cv_own || cv_own->w != W1 * ZM || cv_own->h != H1 * ZM) { if (cv_own) SDL_FreeSurface(cv_own); cv_own = SDL_CreateRGBSurfaceWithFormat(0, W1 * ZM, H1 * ZM, 32, SDL_PIXELFORMAT_ARGB8888); if (cv_own) SDL_SetSurfaceBlendMode(cv_own, SDL_BLENDMODE_NONE); }
-    if (win) { int w, h; SDL_GetWindowSize(win, &w, &h); if (w != W1 * S || h != H1 * S) SDL_SetWindowSize(win, W1 * S, H1 * S); }
+    if (PHONE) {
+        if (!fb || fb->w != W1 * S || fb->h != H1 * S) {
+            if (fb) SDL_FreeSurface(fb);
+            fb = SDL_CreateRGBSurfaceWithFormat(0, W1 * S, H1 * S, 32, SDL_PIXELFORMAT_ARGB8888); if (fb) SDL_SetSurfaceBlendMode(fb, SDL_BLENDMODE_NONE);
+        }
+        if (ren) {
+            int tw = 0, th = 0; if (tex) SDL_QueryTexture(tex, NULL, NULL, &tw, &th);
+            if (!tex || tw != W1 * S || th != H1 * S) { if (tex) SDL_DestroyTexture(tex); tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, W1 * S, H1 * S); }
+            SDL_RenderSetLogicalSize(ren, W1 * S, H1 * S); /* also turns touches into fb coordinates */
+        }
+    } else if (win) { int w, h; SDL_GetWindowSize(win, &w, &h); if (w != W1 * S || h != H1 * S) SDL_SetWindowSize(win, W1 * S, H1 * S); }
     dirty = true;
 }
 /* pixel look: skin drawn 1:1, then blown up; smooth look: everything drawn at window resolution */
 static void set_look(void) {
+    if (PHONE) phone_metrics();
     int z = ST.look ? S : 1; bool sm = ST.look != 0;
-    if (z != ZM || sm != SMOOTH || !SK.main) { ZM = z; SMOOTH = sm; apply_skin(ST.skin); malloc_trim(0); }
+    if (z != ZM || sm != SMOOTH || !SK.main) {
+        ZM = z; SMOOTH = sm; apply_skin(ST.skin);
+#ifdef __GLIBC__
+        malloc_trim(0);
+#endif
+    }
     layout();
 }
-static void set_scale(int s) { S = CLAMP(s, 1, 4); ST.scale = S; set_look(); settings_save(); }
-static int q_rows(void) { return (PH - 58) / RH; }
-static int lib_rows(void) { return (libh - 40 - 53) / RH; }
+static void set_scale(int s) { if (PHONE) return; S = CLAMP(s, 1, 4); ST.scale = S; set_look(); settings_save(); }
+static int q_rows(void) { return (ph - 58) / RH; }
+static int lib_rows(void) { return (libh - 40 - lr0) / RH; }
 
 /* ---------- play queue ---------- */
 static void meta_from_lib(Track *t) {
@@ -223,6 +280,11 @@ static void q_add_path(const char *path, int at) {
     Track t; Track *l = lib_find(path);
     if (l) t = track_dup(l); else track_from_file(path, &t, ST.music[0] ? ST.music : NULL);
     if (at < 0) tl_push(&Q, t); else tl_insert(&Q, at, t);
+}
+static void load_saved_queue(void) {
+    char p[MAXP]; snprintf(p, sizeof p, "%s/queue.m3u8", cfg_dir()); TrackList t = {0}; m3u_load(p, &t);
+    for (int i = 0; i < t.n; i++) if (file_exists(t.v[i].path)) { meta_from_lib(&t.v[i]); tl_push(&Q, track_dup(&t.v[i])); }
+    tl_clear(&t);
 }
 static void q_clear(void) { audio_pause(); audio_close(); tl_clear(&Q); qcur = -1; qscroll = 0; set_marquee(); }
 static void q_remove_sel(void) {
@@ -341,7 +403,7 @@ static int new_playlist_with(const char *name, bool from_sel, bool from_queue) {
     char nm[160]; snprintf(nm, sizeof nm, "%s", PLS[p].name);
     qsort(PLS, NPLS, sizeof(Playlist), pl_cmp); p = find_pl_index_after_sort(nm);
     ST.show_lib = 1; layout(); set_view(V_PL, p, NULL);
-    ED.on = true; ED.fresh = true; ED.purpose = E_RENAME; ED.pl = p; snprintf(ED.buf, sizeof ED.buf, "%s", nm); SDL_StartTextInput();
+    ED.on = true; ED.fresh = true; ED.purpose = E_RENAME; ED.pl = p; snprintf(ED.buf, sizeof ED.buf, "%s", nm); text_on();
     return p;
 }
 static void remove_from_playlist(void) {
@@ -390,7 +452,15 @@ static int dlg_fn(void *arg) {
     return 0;
 }
 static bool dlg_busy;
-static void open_dialog(int kind) { if (dlg_busy) return; dlg_busy = true; SDL_DetachThread(SDL_CreateThread(dlg_fn, "dlg", (void *)(intptr_t)kind)); }
+static void browse_open(const char *dir, int purpose, int top);
+/* kind 1: music folder, 2: add music, 3: add a skin file */
+static void open_dialog(int kind) {
+    if (PHONE && (kind == 1 || kind == 2)) { browse_open(NULL, kind, 0); return; } /* the phone browses folders inside the player */
+#ifdef __ANDROID__
+    if (kind == 3) { android_pick_skin(); return; }
+#endif
+    if (dlg_busy) return; dlg_busy = true; SDL_DetachThread(SDL_CreateThread(dlg_fn, "dlg", (void *)(intptr_t)kind));
+}
 static void choose_folder(void) { open_dialog(1); }
 static void set_music_folder(const char *p) {
     char b[MAXP]; snprintf(b, sizeof b, "%s", p); size_t l = strlen(b); while (l > 1 && b[l - 1] == '/') b[--l] = 0;
@@ -400,37 +470,111 @@ static void set_music_folder(const char *p) {
 }
 
 /* ---------- menus ---------- */
-enum { M_SKINS = 1, M_PRESETS, M_LMISC, M_ADDTO, M_VIEWS, M_QADD, M_QMISC, M_QLIST, M_CONFIRM, M_QROW, M_QADDTO };
+enum { M_SKINS = 1, M_PRESETS, M_LMISC, M_ADDTO, M_VIEWS, M_QADD, M_QMISC, M_QLIST, M_CONFIRM, M_QROW, M_QADDTO, M_BROWSE };
 typedef struct { bool on; int kind, x, y, w, ih, n, hover, top; char lab[128][160]; int id[128]; } Menu;
 static Menu MN;
 static void menu_add(const char *l, int id) { if (MN.n < 128) { snprintf(MN.lab[MN.n], 160, "%s", l); MN.id[MN.n++] = id; } }
 static int fpx(void) { return (int)(9.5 * S + .5); }
 static void menu_show(int x, int y) {
-    MN.on = true; MN.hover = -1; MN.top = 0; MN.ih = fpx() + 8; int w = 0;
+    MN.on = true; MN.hover = -1; MN.top = 0; MN.ih = PHONE ? fpx() * 2 + 4 : fpx() + 8; int w = 0; /* finger-sized rows on a phone */
     for (int i = 0; i < MN.n; i++) { int tw = ttf_width(MN.lab[i], fpx()); if (tw > w) w = tw; }
-    MN.w = w + 36; int h = MN.n * MN.ih + 8, WW = W1 * S, HH = H1 * S;
+    int WW = W1 * S, HH = H1 * S; MN.w = w + 36;
+    if (PHONE) { if (MN.w < WW * 3 / 5) MN.w = WW * 3 / 5; if (MN.w > WW - 8) MN.w = WW - 8; }
+    int h = MN.n * MN.ih + 8;
     if (h > HH - 8) h = HH - 8;
     MN.x = CLAMP(x, 4, WW - MN.w - 4); MN.y = y + h > HH - 4 ? HH - 4 - h : y; if (MN.y < 4) MN.y = 4; dirty = true;
 }
 static void menu_new(int kind) { memset(&MN, 0, sizeof MN); MN.kind = kind; }
-static int menu_vis_items(void) { return (H1 * S - 8 - MN.y - 8) / MN.ih; }
+static int menu_vis_items(void) { return (H1 * S - 4 - MN.y - 8) / MN.ih; } /* the menu may reach 4 px from the bottom; 4 px padding above and below the items */
 static void menu_lmisc(void) {
     int n = sel_count();
     menu_new(M_LMISC);
     menu_add("Play", 1); menu_add("Shuffle play", 2); menu_add(n ? "Add selected to the play list" : "Add all to the play list", 3);
     menu_add("Add selected to playlist…", 4); menu_add("New playlist from selection", 5);
     if (view == V_PL) { menu_add("Remove selected from this playlist", 6); menu_add("Rename this playlist", 7); menu_add("Delete this playlist", 8); }
-    menu_add("Choose music folder…", 9); if (ST.music[0]) { menu_add("Rescan music folder", 10); menu_add("Open music folder", 11); }
+    menu_add("Choose music folder…", 9); if (ST.music[0]) { menu_add("Rescan music folder", 10); if (!PHONE) menu_add("Open music folder", 11); }
 }
+/* what the library shows; on a phone this menu also holds the playlists (no sidebar there) */
 static void menu_views(void) {
     menu_new(M_VIEWS); char b[300];
     snprintf(b, sizeof b, "All songs (%d)", LIB.n); menu_add(b, 1);
-    for (int i = 0; i < NFOLD && i < 60; i++) { snprintf(b, sizeof b, "▸ %s (%d)", FOLD[i], FOLDN[i]); menu_add(b, 100 + i); }
+    if (compact && NFOLD) menu_add("FOLDERS", -1);
+    for (int i = 0; i < NFOLD && i < (compact ? 50 : 60); i++) { snprintf(b, sizeof b, "▸ %s (%d)", FOLD[i], FOLDN[i]); menu_add(b, 100 + i); }
+    if (compact) {
+        menu_add("PLAYLISTS", -1);
+        for (int i = 0; i < NPLS && MN.n < 126; i++) { snprintf(b, sizeof b, "♪ %s (%d)", PLS[i].name, PLS[i].items.n); menu_add(b, 200 + i); }
+        menu_add("+ New playlist", 2);
+    }
 }
 static void menu_addto(int kind) {
     menu_new(kind);
     for (int i = 0; i < NPLS; i++) menu_add(PLS[i].name, 100 + i);
     menu_add("+ New playlist", 1);
+}
+
+/* ---------- folder browser (phone): choose the music folder or add songs without leaving the player ---------- */
+static char brw_dir[MAXP];
+static int brw_purpose; /* 1: music folder, 2: add songs to the play list */
+static char **BRW; static bool *BRWD; static int NBRW;
+static const char *storage_root(void) {
+#ifdef __ANDROID__
+    return android_storage_root();
+#else
+    const char *h = getenv("HOME"); return h && *h ? h : "/";
+#endif
+}
+static int cmp_ci(const void *a, const void *b) { return strcasecmp(*(char *const *)a, *(char *const *)b); }
+static void browse_open(const char *dir, int purpose, int top) {
+    char d[MAXP];
+    if (dir) snprintf(d, sizeof d, "%s", dir);
+    else if (ST.music[0] && is_dir(ST.music)) snprintf(d, sizeof d, "%s", ST.music);
+    else snprintf(d, sizeof d, "%s", storage_root());
+    size_t l = strlen(d); while (l > 1 && d[l - 1] == '/') d[--l] = 0;
+    if (!strcmp(d, "/storage/emulated")) snprintf(d, sizeof d, "%s", storage_root()); /* Android only lets apps into its own user's part */
+    snprintf(brw_dir, sizeof brw_dir, "%s", d); brw_purpose = purpose;
+    for (int i = 0; i < NBRW; i++) free(BRW[i]);
+    free(BRW); free(BRWD); BRW = NULL; BRWD = NULL; NBRW = 0;
+    char **dirs = NULL, **files = NULL; int nd = 0, nf = 0;
+    DIR *dd = opendir(d); struct dirent *e; bool opened = dd != NULL;
+    while (dd && (e = readdir(dd))) {
+        if (e->d_name[0] == '.' || !strcmp(e->d_name, "self")) continue;
+        char p[MAXP]; snprintf(p, sizeof p, "%s/%s", d, e->d_name);
+        if (is_dir(p)) { dirs = xrealloc(dirs, (nd + 1) * sizeof(char *)); dirs[nd++] = xstrdup(e->d_name); }
+        else if (purpose == 2 && is_audio_file(e->d_name)) { files = xrealloc(files, (nf + 1) * sizeof(char *)); files[nf++] = xstrdup(e->d_name); }
+    }
+    if (dd) closedir(dd);
+    if (nd > 1) qsort(dirs, nd, sizeof(char *), cmp_ci);
+    if (nf > 1) qsort(files, nf, sizeof(char *), cmp_ci);
+    menu_new(M_BROWSE); char b[MAXP + 32];
+    const char *shown = d; if (strlen(d) > 44) { shown = d + strlen(d) - 40; const char *s = strchr(shown, '/'); if (s) shown = s; }
+    snprintf(b, sizeof b, "%s%s", shown == d ? "" : "…", shown); menu_add(b, -1);
+    menu_add(purpose == 1 ? "✓ Use this folder for the library" : "+ Add all songs in this folder", 1);
+    if (strcmp(d, "/")) menu_add("◂ Up one folder", 3);
+    if (!opened) menu_add("(this folder can't be opened)", -1);
+    BRW = xrealloc(BRW, (nd + nf + 1) * sizeof(char *)); BRWD = xrealloc(BRWD, (nd + nf + 1) * sizeof(bool));
+    for (int i = 0; i < nd; i++) { BRW[NBRW] = dirs[i]; BRWD[NBRW] = true; if (MN.n < 126) { snprintf(b, sizeof b, "▸ %s", dirs[i]); menu_add(b, 100 + NBRW); } NBRW++; }
+    for (int i = 0; i < nf; i++) { BRW[NBRW] = files[i]; BRWD[NBRW] = false; if (MN.n < 126) { snprintf(b, sizeof b, "♪ %s", files[i]); menu_add(b, 100 + NBRW); } NBRW++; }
+    if (MN.n >= 126 && NBRW + 3 > MN.n) menu_add("(more here than fits the list)", -1);
+    free(dirs); free(files);
+    menu_show(2 * S, 16 * S);
+    int vis = (H1 * S - 8 - MN.y - 8) / MN.ih; MN.top = CLAMP(top, 0, MN.n > vis ? MN.n - vis : 0);
+}
+static void browse_pick(int id) {
+    char p[MAXP];
+    if (id == 1) {
+        if (brw_purpose == 1) { set_music_folder(brw_dir); return; }
+        int first = Q.n; TrackList t = {0}; collect_audio(brw_dir, &t, 0); for (int k = 0; k < t.n; k++) q_add_path(t.v[k].path, -1); tl_clear(&t);
+        if (Q.n > first) { toast("Added %d song%s", Q.n - first, Q.n - first > 1 ? "s" : ""); if (!audio_playing()) q_play(first); if (PHONE && ST.show_lib) { ST.show_lib = 0; layout(); } }
+        else toast("No songs in this folder");
+    } else if (id == 3) {
+        snprintf(p, sizeof p, "%s", brw_dir); char *s = strrchr(p, '/'); if (s && s != p) *s = 0; else snprintf(p, sizeof p, "/");
+        if (!strcmp(p, "/storage/emulated")) snprintf(p, sizeof p, "/storage");
+        browse_open(p, brw_purpose, 0);
+    } else if (id >= 100 && id - 100 < NBRW) {
+        snprintf(p, sizeof p, "%s/%s", brw_dir, BRW[id - 100]);
+        if (BRWD[id - 100]) browse_open(p, brw_purpose, 0);
+        else { int top = MN.top; q_add_path(p, -1); if (qcur < 0) q_open(Q.n - 1); toast("Added %s", base_name(p)); browse_open(brw_dir, brw_purpose, top); }
+    }
 }
 static void menu_activate(int idx) {
     if (idx < 0 || idx >= MN.n) return; int id = MN.id[idx], kind = MN.kind; MN.on = false; dirty = true;
@@ -455,7 +599,7 @@ static void menu_activate(int idx) {
         else if (id == 4) { if (!sel_count()) toast("Select songs first"); else { menu_addto(M_ADDTO); menu_show(mx, my); } }
         else if (id == 5) { if (!sel_count()) toast("Select songs first"); else new_playlist_with("New playlist", true, false); }
         else if (id == 6) remove_from_playlist();
-        else if (id == 7 && view_pl >= 0) { ED.on = true; ED.fresh = true; ED.purpose = E_RENAME; ED.pl = view_pl; snprintf(ED.buf, sizeof ED.buf, "%s", PLS[view_pl].name); SDL_StartTextInput(); }
+        else if (id == 7 && view_pl >= 0) { ED.on = true; ED.fresh = true; ED.purpose = E_RENAME; ED.pl = view_pl; snprintf(ED.buf, sizeof ED.buf, "%s", PLS[view_pl].name); text_on(); }
         else if (id == 8 && view_pl >= 0) { menu_new(M_CONFIRM); char b[300]; snprintf(b, sizeof b, "Delete “%s” (songs stay on disk)", PLS[view_pl].name); menu_add(b, 1); menu_add("Cancel", -1); menu_show(mx, my); }
         else if (id == 9) choose_folder();
         else if (id == 10) { lib_start_scan(ST.music); toast("Rescanning…"); }
@@ -463,12 +607,23 @@ static void menu_activate(int idx) {
         break; }
     case M_CONFIRM: if (id == 1 && view_pl >= 0) { char nm[160]; snprintf(nm, sizeof nm, "%s", PLS[view_pl].name); pls_delete(view_pl); set_view(V_ALL, -1, NULL); toast("Deleted “%s”", nm); } break;
     case M_ADDTO: if (id == 1) new_playlist_with("New playlist", true, false); else rows_to_playlist(id - 100); break;
-    case M_QADDTO: if (id == 1) { int p = pls_new("New playlist"); queue_sel_to_playlist(p); char nm[160]; snprintf(nm, sizeof nm, "%s", PLS[p].name); qsort(PLS, NPLS, sizeof(Playlist), pl_cmp); p = find_pl_index_after_sort(nm); set_view(V_PL, p, NULL); ED.on = true; ED.fresh = true; ED.purpose = E_RENAME; ED.pl = p; snprintf(ED.buf, sizeof ED.buf, "%s", nm); SDL_StartTextInput(); } else queue_sel_to_playlist(id - 100); break;
-    case M_VIEWS: if (id == 1) set_view(V_ALL, -1, NULL); else if (id >= 100) set_view(V_FOLDER, -1, FOLD[id - 100]); break;
+    case M_QADDTO: if (id == 1) { int p = pls_new("New playlist"); queue_sel_to_playlist(p); char nm[160]; snprintf(nm, sizeof nm, "%s", PLS[p].name); qsort(PLS, NPLS, sizeof(Playlist), pl_cmp); p = find_pl_index_after_sort(nm); set_view(V_PL, p, NULL); ED.on = true; ED.fresh = true; ED.purpose = E_RENAME; ED.pl = p; snprintf(ED.buf, sizeof ED.buf, "%s", nm); text_on(); } else queue_sel_to_playlist(id - 100); break;
+    case M_VIEWS:
+        if (id == 1) set_view(V_ALL, -1, NULL);
+        else if (id == 2) new_playlist_with("New playlist", false, false);
+        else if (id >= 200 && id - 200 < NPLS) set_view(V_PL, id - 200, NULL);
+        else if (id >= 100 && id - 100 < NFOLD) set_view(V_FOLDER, -1, FOLD[id - 100]);
+        break;
+    case M_BROWSE: browse_pick(id); break;
     case M_QADD: if (id == 1) open_dialog(2); else if (id == 2) choose_folder(); break;
     case M_QMISC: if (id == 1) q_sort(); else if (id == 2) { for (int i = Q.n - 1; i > 0; i--) { int j = rand() % (i + 1); Track t = Q.v[i]; Q.v[i] = Q.v[j]; Q.v[j] = t; if (qcur == i) qcur = j; else if (qcur == j) qcur = i; } } else if (id == 3) { for (int i = 0; i < Q.n; i++) Q.v[i].sel = 1; } break;
     case M_QLIST: if (id == 1) { if (!Q.n) toast("The play list is empty"); else new_playlist_with("Saved playlist", false, true); } else if (id == 2) q_clear(); break;
     case M_QROW: if (id == 1) { for (int i = 0; i < Q.n; i++) if (Q.v[i].sel) { q_play(i); break; } } else if (id == 2) q_remove_sel(); else if (id == 3) { menu_addto(M_QADDTO); menu_show(mx, my); } break;
+    }
+    /* phone: the selection only lives until something is done with it */
+    if (PHONE && !MN.on && (kind == M_QROW || kind == M_LMISC || kind == M_ADDTO || kind == M_QADDTO || kind == M_CONFIRM)) {
+        for (int i = 0; i < Q.n; i++) Q.v[i].sel = 0;
+        for (int i = 0; i < VN; i++) VR[i].sel = 0;
     }
     set_marquee();
 }
@@ -584,8 +739,8 @@ static void draw_main(void) {
     blit(SK.vol, drag == W_VOL ? 0 : 15, 422, 14, 11, cv, 107 + (int)lroundf(ST.vol / 100.f * 54), 58);
     int bf = (int)(fabsf(ST.bal) * 27); blit(SK.bal, 9, bf * 15, 38, 13, cv, 177, 57);
     blit(SK.bal, drag == W_BAL ? 0 : 15, 422, 14, 11, cv, 177 + (int)lroundf((ST.bal + 1) / 2 * 24), 58);
-    blit(SK.sr, P(B_EQ) ? 46 : 0, ST.show_eq && !ST.mini ? 73 : 61, 23, 12, cv, 219, 58);
-    blit(SK.sr, 23 + (P(B_PL) ? 46 : 0), ST.show_pl && !ST.mini ? 73 : 61, 23, 12, cv, 242, 58);
+    blit(SK.sr, P(B_EQ) ? 46 : 0, eq_y >= 0 ? 73 : 61, 23, 12, cv, 219, 58);
+    blit(SK.sr, 23 + (P(B_PL) ? 46 : 0), pl_y >= 0 ? 73 : 61, 23, 12, cv, 242, 58);
     blit(SK.pos, 0, 0, 248, 10, cv, 16, 72);
     if (ld) { int px = drag == W_POS ? dragpos : (d > 0 ? (int)(t / d * 219) : 0); blit(SK.pos, drag == W_POS ? 278 : 248, 0, 29, 10, cv, 16 + CLAMP(px, 0, 219), 72); }
     int ids[5] = {B_PREV, B_PLAY, B_PAUSE, B_STOP, B_NEXT};
@@ -638,49 +793,51 @@ static void mini_time(int px, int py) {
     skin_text(cv, px + 65 + (28 - w) / 2, py + 23, b, 26);
 }
 static void draw_pl(int y0) {
-    draw_frame(0, y0, MW, PH, NULL);
+    draw_frame(0, y0, MW, ph, NULL);
     blit(SK.pl, P(B_PLX) ? 52 : 167, P(B_PLX) ? 42 : 3, 9, 9, cv, MW - 11, y0 + 3);
     int nr = q_rows();
     for (int i = 0; i < nr && qscroll + i < Q.n; i++) if (Q.v[qscroll + i].sel) fill(cv, 12, y0 + 20 + i * RH, 243, RH, SK.pl_sel);
-    draw_thumb(MW - 15, y0 + 20, PH - 58, qscroll, nr, Q.n, drag == W_QSCROLL);
+    draw_thumb(MW - 15, y0 + 20, ph - 58, qscroll, nr, Q.n, drag == W_QSCROLL);
     int tot = 0; for (int i = 0; i < Q.n; i++) tot += Q.v[i].dur_ms / 1000;
     int cd = qcur >= 0 && qcur < Q.n ? Q.v[qcur].dur_ms / 1000 : 0; char b[64];
     if (tot >= 3600) snprintf(b, sizeof b, "%d:%02d/%d:%02d:%02d", cd / 60, cd % 60, tot / 3600, tot / 60 % 60, tot % 60); else snprintf(b, sizeof b, "%d:%02d/%d:%02d", cd / 60, cd % 60, tot / 60, tot % 60);
-    skin_text(cv, MW - 150 + 7, y0 + PH - 38 + 10, b, 90);
-    mini_time(MW - 150, y0 + PH - 38);
+    skin_text(cv, MW - 150 + 7, y0 + ph - 38 + 10, b, 90);
+    mini_time(MW - 150, y0 + ph - 38);
 }
-/* library geometry, relative to its left edge */
+/* library geometry: toolbar, sidebar (desktop) and table, relative to the library's top left corner (lx0, ly0) */
 #define LSX 14
 #define LSW 98
-#define LTX 118
-#define LTW (LW - 22 - LTX)
-#define LROW0 53
+#define VSX 62  /* phone: the view button, between Folder… and the search box */
+#define VSW 92
+static int search_w(void) { return compact ? 95 : 130; }
 static int side_rows(void) { return (libh - 40 - 40) / RH; }
 static int side_n(void) { return 3 + NPLS + 1; }
 static void draw_lib(void) {
-    int x0 = MW; draw_frame(x0, 0, LW, libh, "MUSIC LIBRARY");
-    blit(SK.pl, P(B_LX) ? 52 : 167, P(B_LX) ? 42 : 3, 9, 9, cv, x0 + LW - 11, 3);
+    int x0 = lx0, y0 = ly0; draw_frame(x0, y0, lw, libh, "MUSIC LIBRARY");
+    blit(SK.pl, P(B_LX) ? 52 : 167, P(B_LX) ? 42 : 3, 9, 9, cv, x0 + lw - 11, y0 + 3);
     /* toolbar */
-    fill(cv, x0 + LSX, 23, 44, 12, SK.pl_normal); fill(cv, x0 + LSX + 1, 24, 42, 10, P(B_LFOLD) ? SK.pl_sel : SK.pl_bg);
-    int sx = x0 + LW - 22 - 130; fill(cv, sx, 23, 130, 12, search_focus ? SK.pl_current : dim(SK.pl_normal, SK.pl_bg)); fill(cv, sx + 1, 24, 128, 10, SK.pl_bg);
-    /* sidebar */
-    int sv = 0;
-    for (int i = 0; i < side_n() && sv < side_rows(); i++, sv++) {
-        bool on = (i == 0 && view == V_ALL) || (i == 1 && view == V_FOLDER) || (i >= 3 && i < 3 + NPLS && view == V_PL && view_pl == i - 3);
-        bool drop = rdrag_on && i >= 3 && i < 3 + NPLS && mx / S >= x0 + LSX && mx / S < x0 + LSX + LSW && (my / S - 40) / RH == i;
-        if (on) fill(cv, x0 + LSX, 40 + sv * RH, LSW, RH, SK.pl_sel);
-        if (drop) { fill(cv, x0 + LSX, 40 + sv * RH, LSW, 1, SK.pl_current); fill(cv, x0 + LSX, 40 + sv * RH + RH - 1, LSW, 1, SK.pl_current); }
+    fill(cv, x0 + LSX, y0 + 23, 44, tbh, SK.pl_normal); fill(cv, x0 + LSX + 1, y0 + 24, 42, tbh - 2, P(B_LFOLD) ? SK.pl_sel : SK.pl_bg);
+    if (compact) { fill(cv, x0 + VSX, y0 + 23, VSW, tbh, SK.pl_normal); fill(cv, x0 + VSX + 1, y0 + 24, VSW - 2, tbh - 2, P(W_VIEWSEL) ? SK.pl_sel : SK.pl_bg); }
+    int sw = search_w(), sx = x0 + lw - 22 - sw; fill(cv, sx, y0 + 23, sw, tbh, search_focus ? SK.pl_current : dim(SK.pl_normal, SK.pl_bg)); fill(cv, sx + 1, y0 + 24, sw - 2, tbh - 2, SK.pl_bg);
+    if (!compact) { /* sidebar */
+        int sv = 0;
+        for (int i = 0; i < side_n() && sv < side_rows(); i++, sv++) {
+            bool on = (i == 0 && view == V_ALL) || (i == 1 && view == V_FOLDER) || (i >= 3 && i < 3 + NPLS && view == V_PL && view_pl == i - 3);
+            bool drop = rdrag_on && i >= 3 && i < 3 + NPLS && mx / S >= x0 + LSX && mx / S < x0 + LSX + LSW && (my / S - y0 - 40) / RH == i;
+            if (on) fill(cv, x0 + LSX, y0 + 40 + sv * RH, LSW, RH, SK.pl_sel);
+            if (drop) { fill(cv, x0 + LSX, y0 + 40 + sv * RH, LSW, 1, SK.pl_current); fill(cv, x0 + LSX, y0 + 40 + sv * RH + RH - 1, LSW, 1, SK.pl_current); }
+        }
+        fill(cv, x0 + ltx - 3, y0 + 40, 1, libh - 80, dim(SK.pl_normal, SK.pl_bg));
     }
-    fill(cv, x0 + LTX - 3, 40, 1, libh - 80, dim(SK.pl_normal, SK.pl_bg));
     /* table */
-    fill(cv, x0 + LTX, LROW0 - 2, LTW, 1, dim(SK.pl_normal, SK.pl_bg));
+    fill(cv, x0 + ltx, y0 + lr0 - 2, ltw, 1, dim(SK.pl_normal, SK.pl_bg));
     int nr = lib_rows();
-    for (int i = 0; i < nr && vscroll + i < VN; i++) if (VR[vscroll + i].sel) fill(cv, x0 + LTX, LROW0 + i * RH, LTW, RH, SK.pl_sel);
-    draw_thumb(x0 + LW - 15, 20, libh - 58, vscroll, nr, VN, drag == W_LSCROLL);
+    for (int i = 0; i < nr && vscroll + i < VN; i++) if (VR[vscroll + i].sel) fill(cv, x0 + ltx, y0 + lr0 + i * RH, ltw, RH, SK.pl_sel);
+    draw_thumb(x0 + lw - 15, y0 + 20, libh - 58, vscroll, nr, VN, drag == W_LSCROLL);
     char b[64];
     if (lib_scanning) snprintf(b, sizeof b, "scanning %d", lib_scan_count); else snprintf(b, sizeof b, "%d songs", VN);
-    skin_text(cv, x0 + LW - 150 + 7, libh - 38 + 10, b, 90);
-    mini_time(x0 + LW - 150, libh - 38);
+    skin_text(cv, x0 + lw - 150 + 7, y0 + libh - 38 + 10, b, 90);
+    mini_time(x0 + lw - 150, y0 + libh - 38);
 }
 static void T(SDL_Surface *ws, int x, int y, int h, const char *s, Uint32 c, int maxw) {
     int px = fpx(); ttf_draw(ws, x * S, y * S + (h * S - px) / 2 - S / 2, s, c, px, maxw > 0 ? maxw * S : 0);
@@ -690,7 +847,7 @@ static void overlay(SDL_Surface *ws) {
     char b[1024], lab[900];
     if (pl_y >= 0) {
         int nr = q_rows();
-        if (!Q.n) T(ws, 16, pl_y + 24, RH, "Drop music here, or press ADD", dim(SK.pl_normal, SK.pl_bg), 236);
+        if (!Q.n) T(ws, 16, pl_y + 24, RH, PHONE ? "Press ADD (bottom left) to add music" : "Drop music here, or press ADD", dim(SK.pl_normal, SK.pl_bg), 236);
         for (int i = 0; i < nr && qscroll + i < Q.n; i++) {
             int k = qscroll + i; Track *t = &Q.v[k]; Uint32 c = k == qcur ? SK.pl_current : SK.pl_normal; int y = pl_y + 20 + i * RH;
             char d[16] = ""; if (t->dur_ms) snprintf(d, sizeof d, "%d:%02d", t->dur_ms / 60000, t->dur_ms / 1000 % 60);
@@ -700,51 +857,81 @@ static void overlay(SDL_Surface *ws) {
         }
     }
     if (showlib) {
-        int x0 = MW; Uint32 N = SK.pl_normal, C = SK.pl_current, Dm = dim(SK.pl_normal, SK.pl_bg);
-        T(ws, x0 + LSX + 4, 23, 12, "Folder…", N, 38);
-        int sx = x0 + LW - 22 - 130;
-        if (ED.on) {
+        int x0 = lx0, y0 = ly0; Uint32 N = SK.pl_normal, C = SK.pl_current, Dm = dim(SK.pl_normal, SK.pl_bg);
+        T(ws, x0 + LSX + 4, y0 + 23, tbh, "Folder…", N, 38);
+        int sw = search_w(), sx = x0 + lw - 22 - sw;
+        if (ED.on) { /* on a phone the field takes the view button and the search box while you type */
             const char *what = ED.purpose == E_PATH ? "Folder path: " : "Name: ";
-            snprintf(b, sizeof b, "%s%s%s", what, ED.buf, (SDL_GetTicks() / 500) % 2 ? "|" : " ");
-            fill_px(ws, (x0 + LSX + 48) * S, 23 * S, (sx - x0 - LSX - 52) * S, 12 * S, SK.pl_sel); T(ws, x0 + LSX + 50, 23, 12, b, C, sx - x0 - LSX - 56);
+            snprintf(b, sizeof b, "%s%s%s%s", what, ED.buf, ime_comp, (SDL_GetTicks() / 500) % 2 ? "|" : " ");
+            int ex = x0 + LSX + 48, ew = (compact ? x0 + lw - 22 : sx) - ex - 4;
+            fill_px(ws, ex * S, (y0 + 23) * S, ew * S, tbh * S, SK.pl_sel); T(ws, ex + 2, y0 + 23, tbh, b, C, ew - 4);
+        } else if (compact) {
+            if (view == V_FOLDER) snprintf(b, sizeof b, "▸ %s", view_folder);
+            else if (view == V_PL && view_pl >= 0 && view_pl < NPLS) snprintf(b, sizeof b, "♪ %s", PLS[view_pl].name);
+            else snprintf(b, sizeof b, "All songs");
+            int aw = ttf_width(" ▾", fpx()) / S + 2;
+            T(ws, x0 + VSX + 4, y0 + 23, tbh, b, N, VSW - 8 - aw); TR(ws, x0 + VSX + VSW - 3, y0 + 23, tbh, "▾", N);
         } else {
-            if (ST.music[0]) T(ws, x0 + LSX + 50, 23, 12, ST.music, Dm, sx - x0 - LSX - 56); else T(ws, x0 + LSX + 50, 23, 12, "No music folder yet", Dm, sx - x0 - LSX - 56);
+            if (ST.music[0]) T(ws, x0 + LSX + 50, y0 + 23, tbh, ST.music, Dm, sx - x0 - LSX - 56); else T(ws, x0 + LSX + 50, y0 + 23, tbh, "No music folder yet", Dm, sx - x0 - LSX - 56);
         }
-        if (search[0] || search_focus) { snprintf(b, sizeof b, "%s%s", search, search_focus && (SDL_GetTicks() / 500) % 2 ? "|" : ""); T(ws, sx + 3, 23, 12, b, C, 124); }
-        else T(ws, sx + 3, 23, 12, "Search…", Dm, 124);
-        int sv = 0;
-        for (int i = 0; i < side_n() && sv < side_rows(); i++, sv++) {
-            int y = 40 + sv * RH; bool on = (i == 0 && view == V_ALL) || (i == 1 && view == V_FOLDER) || (i >= 3 && i < 3 + NPLS && view == V_PL && view_pl == i - 3);
-            Uint32 c = on ? C : N;
-            if (i == 0) { T(ws, x0 + LSX + 3, y, RH, "All songs", c, 70); snprintf(b, sizeof b, "%d", LIB.n); TR(ws, x0 + LSX + LSW - 2, y, RH, b, Dm); }
-            else if (i == 1) { if (view == V_FOLDER) snprintf(b, sizeof b, "▸ %s", view_folder); else snprintf(b, sizeof b, "Folders ▾"); T(ws, x0 + LSX + 3, y, RH, b, NFOLD ? c : Dm, LSW - 6); }
-            else if (i == 2) T(ws, x0 + LSX + 3, y, RH, "PLAYLISTS", Dm, LSW);
-            else if (i < 3 + NPLS) { Playlist *p = &PLS[i - 3]; snprintf(b, sizeof b, "%d", p->items.n); int w = ttf_width(b, fpx()) / S + 4; T(ws, x0 + LSX + 3, y, RH, p->name, c, LSW - 6 - w); TR(ws, x0 + LSX + LSW - 2, y, RH, b, Dm); }
-            else T(ws, x0 + LSX + 3, y, RH, "+ New playlist", N, LSW);
+        if (!(compact && ED.on)) {
+            if (search[0] || search_focus) { snprintf(b, sizeof b, "%s%s%s", search, search_focus ? ime_comp : "", search_focus && (SDL_GetTicks() / 500) % 2 ? "|" : ""); T(ws, sx + 3, y0 + 23, tbh, b, C, sw - 6); }
+            else T(ws, sx + 3, y0 + 23, tbh, "Search…", Dm, sw - 6);
+        }
+        if (!compact) {
+            int sv = 0;
+            for (int i = 0; i < side_n() && sv < side_rows(); i++, sv++) {
+                int y = y0 + 40 + sv * RH; bool on = (i == 0 && view == V_ALL) || (i == 1 && view == V_FOLDER) || (i >= 3 && i < 3 + NPLS && view == V_PL && view_pl == i - 3);
+                Uint32 c = on ? C : N;
+                if (i == 0) { T(ws, x0 + LSX + 3, y, RH, "All songs", c, 70); snprintf(b, sizeof b, "%d", LIB.n); TR(ws, x0 + LSX + LSW - 2, y, RH, b, Dm); }
+                else if (i == 1) { if (view == V_FOLDER) snprintf(b, sizeof b, "▸ %s", view_folder); else snprintf(b, sizeof b, "Folders ▾"); T(ws, x0 + LSX + 3, y, RH, b, NFOLD ? c : Dm, LSW - 6); }
+                else if (i == 2) T(ws, x0 + LSX + 3, y, RH, "PLAYLISTS", Dm, LSW);
+                else if (i < 3 + NPLS) { Playlist *p = &PLS[i - 3]; snprintf(b, sizeof b, "%d", p->items.n); int w = ttf_width(b, fpx()) / S + 4; T(ws, x0 + LSX + 3, y, RH, p->name, c, LSW - 6 - w); TR(ws, x0 + LSX + LSW - 2, y, RH, b, Dm); }
+                else T(ws, x0 + LSX + 3, y, RH, "+ New playlist", N, LSW);
+            }
         }
         /* header */
-        const char *hn[4] = {"Title", "Artist", "Album", "Time"}; int cx[4] = {x0 + LTX + 26, x0 + LTX + 172, x0 + LTX + 256, x0 + LTX + LTW - 2};
-        T(ws, x0 + LTX + 2, 39, 11, "#", sort_key == 5 ? C : Dm, 20);
-        for (int k = 0; k < 4; k++) {
+        const char *hn[4] = {"Title", "Artist", "Album", "Time"}; int cx[4] = {x0 + ltx + 26, x0 + ltx + 172, x0 + ltx + 256, x0 + ltx + ltw - 2};
+        int hh = compact ? lr0 - 2 - hdy : 11;
+        T(ws, x0 + ltx + 2, y0 + hdy, hh, "#", sort_key == 5 ? C : Dm, 20);
+        if (compact) { /* one column for title and artist: tapping it goes title, title reversed, artist, artist reversed, back */
+            int k = sort_key == 2 ? 1 : 0; snprintf(b, sizeof b, "%s%s", hn[k], sort_key == k + 1 ? (sort_dir > 0 ? " ▴" : " ▾") : sort_key == 0 ? " · Artist" : "");
+            T(ws, x0 + ltx + 24, y0 + hdy, hh, b, sort_key == 1 || sort_key == 2 ? C : Dm, ltw - 70);
+            snprintf(b, sizeof b, "Time%s", sort_key == 4 ? (sort_dir > 0 ? " ▴" : " ▾") : ""); TR(ws, x0 + ltx + ltw - 2, y0 + hdy, hh, b, sort_key == 4 ? C : Dm);
+        } else for (int k = 0; k < 4; k++) {
             snprintf(b, sizeof b, "%s%s", hn[k], sort_key == k + 1 ? (sort_dir > 0 ? " ▴" : " ▾") : "");
-            if (k == 3) TR(ws, cx[k], 39, 11, b, sort_key == 4 ? C : Dm); else T(ws, cx[k], 39, 11, b, sort_key == k + 1 ? C : Dm, k == 0 ? 140 : 80);
+            if (k == 3) TR(ws, cx[k], y0 + hdy, hh, b, sort_key == 4 ? C : Dm); else T(ws, cx[k], y0 + hdy, hh, b, sort_key == k + 1 ? C : Dm, k == 0 ? 140 : 80);
         }
         int nr = lib_rows();
         if (!VN) {
-            const char *msg = search[0] ? "No songs match your search." : view == V_PL ? "This playlist is empty. Select songs in All songs, then use MISC → Add selected to playlist, or drag them onto the playlist name." :
-                lib_scanning ? "Reading your music folder…" : "Choose the folder where your music lives: press ADD below or drop the folder here. Songs stay where they are; playlists only point at them.";
-            int y = LROW0 + 4; const char *p = msg; char line[300];
-            while (*p && y < libh - 50) { int n = (int)strlen(p), cut = n; while (cut > 0 && ttf_width(strndupa(p, cut), fpx()) > (LTW - 8) * S) { int c2 = cut - 1; while (c2 > 0 && p[c2] != ' ') c2--; cut = c2 > 0 ? c2 : cut - 1; }
-                snprintf(line, sizeof line, "%.*s", cut, p); T(ws, x0 + LTX + 4, y, RH, line, Dm, LTW - 6); p += cut; while (*p == ' ') p++; y += RH; }
+            const char *msg = search[0] ? "No songs match your search." :
+                view == V_PL ? (PHONE ? "This playlist is empty. In All songs, long-press a song, tap more songs to select them, then choose Add selected to playlist." : "This playlist is empty. Select songs in All songs, then use MISC → Add selected to playlist, or drag them onto the playlist name.") :
+                lib_scanning ? "Reading your music folder…" :
+                PHONE ? "Choose the folder where your music lives: press ADD below. Songs stay where they are; playlists only point at them." :
+                "Choose the folder where your music lives: press ADD below or drop the folder here. Songs stay where they are; playlists only point at them.";
+            int y = y0 + lr0 + 4; const char *p = msg; char line[300];
+            while (*p && y < y0 + libh - 50 - RH) {
+                int n = (int)strlen(p), cut = n;
+                while (cut > 0) { snprintf(line, sizeof line, "%.*s", cut, p); if (ttf_width(line, fpx()) <= (ltw - 8) * S) break; int c2 = cut - 1; while (c2 > 0 && p[c2] != ' ') c2--; cut = c2 > 0 ? c2 : cut - 1; }
+                snprintf(line, sizeof line, "%.*s", cut, p); T(ws, x0 + ltx + 4, y, RH, line, Dm, ltw - 6); p += cut; while (*p == ' ') p++; y += RH;
+            }
         }
         for (int i = 0; i < nr && vscroll + i < VN; i++) {
-            Row *r = &VR[vscroll + i]; const Track *t = r->lt ? r->lt : r->t; int y = LROW0 + i * RH;
+            Row *r = &VR[vscroll + i]; const Track *t = r->lt ? r->lt : r->t; int y = y0 + lr0 + i * RH;
             bool cur = qcur >= 0 && qcur < Q.n && !strcmp(Q.v[qcur].path, t->path);
             Uint32 c = !r->ok ? Dm : cur ? C : N;
-            snprintf(b, sizeof b, "%d", r->pi >= 0 ? r->pi + 1 : vscroll + i + 1); T(ws, x0 + LTX + 2, y, RH, b, Dm, 22);
-            T(ws, cx[0], y, RH, t->title ? t->title : base_name(t->path), c, 142);
-            T(ws, cx[1], y, RH, str0(t->artist), c, 80); T(ws, cx[2], y, RH, str0(t->album), c, LTW - 34 - 256);
-            if (t->dur_ms) { snprintf(b, sizeof b, "%d:%02d", t->dur_ms / 60000, t->dur_ms / 1000 % 60); TR(ws, cx[3], y, RH, b, c); }
+            snprintf(b, sizeof b, "%d", r->pi >= 0 ? r->pi + 1 : vscroll + i + 1); T(ws, x0 + ltx + 2, y, RH, b, Dm, 22);
+            const char *title = t->title ? t->title : base_name(t->path);
+            if (compact) {
+                int tw = 0; char d[16] = ""; if (t->dur_ms) { snprintf(d, sizeof d, "%d:%02d", t->dur_ms / 60000, t->dur_ms / 1000 % 60); tw = ttf_width(d, fpx()) / S + 6; TR(ws, x0 + ltx + ltw - 2, y, RH, d, c); }
+                int room = ltw - 26 - tw, w1 = ttf_width(title, fpx()) / S;
+                T(ws, x0 + ltx + 24, y, RH, title, c, room);
+                if (t->artist && *t->artist && w1 + 14 < room) T(ws, x0 + ltx + 24 + w1 + 6, y, RH, t->artist, Dm, room - w1 - 6);
+            } else {
+                T(ws, cx[0], y, RH, title, c, 142);
+                T(ws, cx[1], y, RH, str0(t->artist), c, 80); T(ws, cx[2], y, RH, str0(t->album), c, ltw - 34 - 256);
+                if (t->dur_ms) { snprintf(b, sizeof b, "%d:%02d", t->dur_ms / 60000, t->dur_ms / 1000 % 60); TR(ws, cx[3], y, RH, b, c); }
+            }
         }
     }
     if (rdrag_on) {
@@ -774,7 +961,8 @@ static void overlay(SDL_Surface *ws) {
     }
 }
 static void render(void) {
-    SDL_Surface *ws = SDL_GetWindowSurface(win); if (!ws) return;
+    if (in_bg) return; /* Android: no surface to draw on while in the background */
+    SDL_Surface *ws = PHONE ? fb : SDL_GetWindowSurface(win); if (!ws) return;
     cv = cv_own ? cv_own : ws;
     fill(cv, 0, 0, W1, H1, 0xFF000000);
     draw_main();
@@ -784,7 +972,11 @@ static void render(void) {
     SDL_Rect dr = {0, 0, W1 * S, H1 * S};
     if (cv != ws) SDL_BlitScaled(cv, NULL, ws, &dr);
     overlay(ws);
-    SDL_UpdateWindowSurface(win);
+    if (PHONE) {
+        if (!ren || !tex) return;
+        SDL_UpdateTexture(tex, NULL, fb->pixels, fb->pitch);
+        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren); SDL_RenderCopy(ren, tex, NULL, NULL); SDL_RenderPresent(ren);
+    } else SDL_UpdateWindowSurface(win);
 }
 
 /* ---------- input ---------- */
@@ -793,6 +985,10 @@ static int hot_at(int x, int y, int *arg) {
     *arg = 0;
 #define H(i, X, Y, W, HH) if (x >= (X) && y >= (Y) && x < (X) + (W) && y < (Y) + (HH)) return i;
     if (x < MW && y < MH) {
+        if (PHONE) { /* finger-sized targets around the tiny title bar and clutter bar buttons */
+            if (y < 17) { if (x < 24) return B_OPT; if (x >= 236 && x < 250) return B_MIN; if (x >= 250 && x < 261) return B_SHADE; if (x >= 261) return B_CLOSE; }
+            if (x >= 2 && x < 22 && y >= 20 && y < 66) { int k = (y - 22) / 8; return B_CLO + CLAMP(k, 0, 4); }
+        }
         H(B_OPT, 6, 3, 9, 9) H(B_MIN, 244, 3, 9, 9) H(B_SHADE, 254, 3, 9, 9) H(B_CLOSE, 264, 3, 9, 9)
         if (x >= 10 && x < 18 && y >= 22 && y < 65) { int k = (y - 22) / 8; return B_CLO + CLAMP(k, 0, 4); }
         H(W_TIME, 36, 26, 63, 13) H(W_VIS, 24, 43, 76, 16) H(W_VOL, 107, 57, 68, 13) H(W_BAL, 177, 57, 38, 13) H(B_EQ, 219, 58, 23, 12) H(B_PL, 242, 58, 23, 12)
@@ -803,32 +999,43 @@ static int hot_at(int x, int y, int *arg) {
     if (eq_y >= 0 && x < MW && y >= eq_y && y < eq_y + EH) {
         int yy = y - eq_y;
         if (x >= 264 && x < 273 && yy >= 3 && yy < 12) return B_EQX;
+        if (PHONE && x >= 256 && yy < 16) return B_EQX;
         if (yy >= 18 && yy < 30) { if (x >= 14 && x < 40) return B_EQON; if (x >= 40 && x < 72) return B_AUTO; if (x >= 217 && x < 261) return B_PRESETS; }
         if (yy >= 38 && yy < 101) { if (x >= 21 && x < 35) { *arg = 0; return W_EQB; } for (int k = 0; k < 10; k++) if (x >= 78 + 18 * k && x < 92 + 18 * k) { *arg = k + 1; return W_EQB; } }
         return W_NONE;
     }
-    if (pl_y >= 0 && x < MW && y >= pl_y && y < pl_y + PH) {
+    if (pl_y >= 0 && x < MW && y >= pl_y && y < pl_y + ph) {
         int yy = y - pl_y;
         if (x >= MW - 11 && x < MW - 2 && yy >= 3 && yy < 12) return B_PLX;
-        if (x >= 12 && x < 255 && yy >= 20 && yy < PH - 38) { *arg = (yy - 20) / RH + qscroll; return W_QLIST; }
-        if (x >= 255 && yy >= 20 && yy < PH - 38) return W_QSCROLL;
-        int by = yy - (PH - 38);
+        if (PHONE && x >= MW - 18 && yy < 18) return B_PLX;
+        if (x >= 12 && x < 255 && yy >= 20 && yy < ph - 38) { *arg = (yy - 20) / RH + qscroll; return W_QLIST; }
+        if (x >= 255 && yy >= 20 && yy < ph - 38) return W_QSCROLL;
+        int by = yy - (ph - 38);
         if (by >= 8 && by < 26) { if (x >= 14 && x < 36) return B_PADD; if (x >= 43 && x < 65) return B_PREM; if (x >= 72 && x < 94) return B_PSEL; if (x >= 101 && x < 123) return B_PMISC; if (x >= 231 && x < 253) return B_PLIST; }
         if (by >= 22 && by < 32 && x >= 127 && x < 180) { *arg = (x - 127) / 9; return B_PMINI; }
         if (by >= 21 && by < 31 && x >= MW - 150 + 65 && x < MW - 150 + 93) return W_TIME;
         return W_NONE;
     }
-    if (showlib && x >= MW) {
-        int lx = x - MW;
-        if (lx >= LW - 11 && lx < LW - 2 && y >= 3 && y < 12) return B_LX;
-        if (y >= 23 && y < 35) { if (lx >= LSX && lx < LSX + 44) return B_LFOLD; if (lx >= LW - 152 && lx < LW - 22) return W_SEARCH; }
-        if (y >= 40 && y < libh - 40 && lx >= LSX && lx < LSX + LSW) { *arg = (y - 40) / RH; return W_SIDE; }
-        if (y >= 38 && y < LROW0 - 2 && lx >= LTX && lx < LTX + LTW) { *arg = lx < LTX + 24 ? 5 : lx < LTX + 170 ? 1 : lx < LTX + 254 ? 2 : lx < LTX + LTW - 40 ? 3 : 4; return W_LHEAD; }
-        if (y >= LROW0 && y < LROW0 + lib_rows() * RH && lx >= LTX && lx < LTX + LTW) { *arg = (y - LROW0) / RH + vscroll; return W_LROWS; }
-        if (lx >= LW - 20 && y >= 20 && y < libh - 38) return W_LSCROLL;
-        int by = y - (libh - 38);
-        if (by >= 21 && by < 31 && lx >= LW - 150 + 65 && lx < LW - 150 + 93) return W_TIME;
-        if (by >= 8 && by < 26) { if (lx >= 14 && lx < 36) return B_LADD; if (lx >= 43 && lx < 65) return B_LREM; if (lx >= 72 && lx < 94) return B_LSEL; if (lx >= 101 && lx < 123) return B_LMISC; if (lx >= LW - 44 && lx < LW - 22) return B_LLIST; }
+    if (showlib && x >= lx0 && x < lx0 + lw && y >= ly0 && y < ly0 + libh) {
+        int lx = x - lx0, ly = y - ly0;
+        if (lx >= lw - 11 && lx < lw - 2 && ly >= 3 && ly < 12) return B_LX;
+        if (PHONE && lx >= lw - 18 && ly < 18) return B_LX;
+        if (ly >= 22 && ly < 24 + tbh) {
+            if (lx >= LSX && lx < LSX + 44) return B_LFOLD;
+            if (compact && lx >= VSX && lx < VSX + VSW) return W_VIEWSEL;
+            if (lx >= lw - 22 - search_w() && lx < lw - 22) return W_SEARCH;
+        }
+        if (!compact && ly >= 40 && ly < libh - 40 && lx >= LSX && lx < LSX + LSW) { *arg = (ly - 40) / RH; return W_SIDE; }
+        if (ly >= hdy - 1 && ly < lr0 - 2 && lx >= ltx && lx < ltx + ltw) {
+            if (compact) *arg = lx < ltx + 22 ? 5 : lx < ltx + ltw - 40 ? 1 : 4;
+            else *arg = lx < ltx + 24 ? 5 : lx < ltx + 170 ? 1 : lx < ltx + 254 ? 2 : lx < ltx + ltw - 40 ? 3 : 4;
+            return W_LHEAD;
+        }
+        if (ly >= lr0 && ly < lr0 + lib_rows() * RH && lx >= ltx && lx < ltx + ltw) { *arg = (ly - lr0) / RH + vscroll; return W_LROWS; }
+        if (lx >= lw - 20 && ly >= 20 && ly < libh - 38) return W_LSCROLL;
+        int by = ly - (libh - 38);
+        if (by >= 21 && by < 31 && lx >= lw - 150 + 65 && lx < lw - 150 + 93) return W_TIME;
+        if (by >= 8 && by < 26) { if (lx >= 14 && lx < 36) return B_LADD; if (lx >= 43 && lx < 65) return B_LREM; if (lx >= 72 && lx < 94) return B_LSEL; if (lx >= 101 && lx < 123) return B_LMISC; if (lx >= lw - 44 && lx < lw - 22) return B_LLIST; }
     }
     return W_NONE;
 #undef H
@@ -839,8 +1046,8 @@ static void drag_update(int x, int y) {
     else if (drag == W_BAL) { float b = CLAMP((x - 177 - 7) / 24.f, 0, 1) * 2 - 1; if (fabsf(b) < .08f) b = 0; ST.bal = b; audio_set_balance(b); }
     else if (drag == W_POS) dragpos = CLAMP(x - 16 - 14, 0, 219);
     else if (drag == W_EQB) { float f = 1 - CLAMP((y - eq_y - 38 - 5) / 51.f, 0, 1), v = roundf((f * 24 - 12) * 2) / 2; if (drag_arg == 0) ST.pre = v; else ST.eq[drag_arg - 1] = v; audio_set_eq(ST.eq_on, ST.pre, ST.eq); }
-    else if (drag == W_QSCROLL) { int nr = q_rows(); if (Q.n > nr) qscroll = CLAMP((int)lroundf((double)(y - pl_y - 20 - 9) / (PH - 58 - 18) * (Q.n - nr)), 0, Q.n - nr); }
-    else if (drag == W_LSCROLL) { int nr = lib_rows(); if (VN > nr) vscroll = CLAMP((int)lroundf((double)(y - 20 - 9) / (libh - 58 - 18) * (VN - nr)), 0, VN - nr); }
+    else if (drag == W_QSCROLL) { int nr = q_rows(); if (Q.n > nr) qscroll = CLAMP((int)lroundf((double)(y - pl_y - 20 - 9) / (ph - 58 - 18) * (Q.n - nr)), 0, Q.n - nr); }
+    else if (drag == W_LSCROLL) { int nr = lib_rows(); if (VN > nr) vscroll = CLAMP((int)lroundf((double)(y - ly0 - 20 - 9) / (libh - 58 - 18) * (VN - nr)), 0, VN - nr); }
     dirty = true;
 }
 static void sel_click_q(int i, SDL_Keymod m) {
@@ -864,17 +1071,27 @@ static void open_skin_menu(void) {
     menu_add("+ Add a skin file…", 9004);
     #define SKIN_ITEM(i) do { skin_name(SKN[i], n, sizeof n); bool on = !strcmp(SKN[i], ST.skin); if (on) checked = MN.n; snprintf(b, sizeof b, "%s%s", on ? "✓ " : "   ", n); menu_add(b, i); } while (0)
     if (NSK > NBUILTIN) { menu_add("Your skins", -1); for (int i = NBUILTIN; i < NSK && MN.n < 100; i++) SKIN_ITEM(i); }
-    if (NDL) { menu_add("Downloaded, click to use", -1); for (int i = 0; i < NDL && MN.n < 100; i++) { skin_name(DLS[i], n, sizeof n); snprintf(b, sizeof b, "   %s", n); menu_add(b, 5000 + i); } }
+    if (NDL) { menu_add(PHONE ? "Downloaded, tap to use" : "Downloaded, click to use", -1); for (int i = 0; i < NDL && MN.n < 100; i++) { skin_name(DLS[i], n, sizeof n); snprintf(b, sizeof b, "   %s", n); menu_add(b, 5000 + i); } }
     for (int i = 0; i < NBUILTIN && MN.n < 124; i++) {
         if (i == 0 || strcmp(skin_builtin_group(i), skin_builtin_group(i - 1))) { const char *g = skin_builtin_group(i); menu_add(*g ? g : "Built-in skins", -1); }
         SKIN_ITEM(i);
     }
     #undef SKIN_ITEM
-    menu_add("Open my skins folder", 9000); menu_show(mx, my);
+    if (!PHONE) menu_add("Open my skins folder", 9000);
+    menu_show(PHONE ? 2 * S : mx, PHONE ? 16 * S : my);
     int vis = menu_vis_items(); if (checked >= vis) MN.top = CLAMP(checked - vis / 2, 0, MN.n - vis);
 }
 static void toggle(int *v) { *v = !*v; layout(); settings_save(); }
+static void show_page(bool lib) { ST.show_lib = lib; layout(); settings_save(); } /* phone: the bottom of the screen is the playlist or the library */
 static void button_action(int id, int arg) {
+    if (PHONE) switch (id) {
+    case B_SHADE: toggle(&ST.show_eq); dirty = true; return;
+    case B_CLA: toast("LMPlayer %s · tap a song to play it, long-press for more", RP_VERSION); return;
+    case B_CLD: ST.look = !ST.look; set_look(); settings_save(); toast(ST.look ? "Smooth look" : "Pixel look"); return;
+    case B_PL: show_page(!showlib); return;
+    case B_PLX: show_page(true); return;
+    case B_LX: show_page(false); return;
+    }
     switch (id) {
     case B_OPT: case B_CLO: open_skin_menu(); break;
     case B_MIN: SDL_MinimizeWindow(win); break;
@@ -927,12 +1144,12 @@ static void finish_edit(bool ok) {
         if (strcmp(nm, PLS[ED.pl].name) && !pls_rename(ED.pl, nm)) toast("Couldn't rename: that name is taken");
         qsort(PLS, NPLS, sizeof(Playlist), pl_cmp); view_pl = find_pl_index_after_sort(PLS[ED.pl].name[0] ? nm : nm); if (view_pl < 0) view_pl = 0; view = V_PL; build_view();
     } else if (ED.purpose == E_PATH && ED.buf[0]) {
-        char p[MAXP]; if (ED.buf[0] == '~') snprintf(p, sizeof p, "%s%s", getenv("HOME"), ED.buf + 1); else snprintf(p, sizeof p, "%s", ED.buf); set_music_folder(p);
+        char p[MAXP]; const char *h = getenv("HOME"); if (ED.buf[0] == '~') snprintf(p, sizeof p, "%s%s", h ? h : "", ED.buf + 1); else snprintf(p, sizeof p, "%s", ED.buf); set_music_folder(p);
     }
     dirty = true;
 }
 static void add_drops(char **paths, int n) {
-    int first = Q.n; bool lib_area = showlib && mx / S >= MW;
+    int first = Q.n; bool lib_area = showlib && mx / S >= lx0 && my / S >= ly0;
     for (int i = 0; i < n; i++) {
         const char *p = paths[i]; const char *x = strrchr(p, '.');
         if (x && (!strcasecmp(x, ".wsz") || !strcasecmp(x, ".zip"))) { install_skin(p); continue; }
@@ -954,8 +1171,63 @@ static SDL_HitTestResult hit(SDL_Window *w, const SDL_Point *p, void *d) {
     if (showlib && x >= MW && y < 20) return x >= W1 - 14 ? SDL_HITTEST_NORMAL : SDL_HITTEST_DRAGGABLE;
     return SDL_HITTEST_NORMAL;
 }
+/* ---------- phone gestures: tap a song to play it, drag to scroll (it keeps going after a flick), long-press for the menu ---------- */
+static struct { bool on, moved, longp; int list, x0, y0, scroll0, row, lasty; Uint32 t0, lastt; float vel; } PAN;
+static struct { bool on, moved; int y0, top0; } MPAN;
+static float fling_v, fling_acc; static int fling_list; static Uint32 fling_t;
+static bool sel_hint_shown;
+static int *pan_scroll(int list) { return list == W_QLIST ? &qscroll : &vscroll; }
+static int pan_max(int list) { return list == W_QLIST ? (Q.n > q_rows() ? Q.n - q_rows() : 0) : (VN > lib_rows() ? VN - lib_rows() : 0); }
+static bool q_any_sel(void) { for (int i = 0; i < Q.n; i++) if (Q.v[i].sel) return true; return false; }
+static void clear_sel(void) { for (int i = 0; i < Q.n; i++) Q.v[i].sel = 0; for (int i = 0; i < VN; i++) VR[i].sel = 0; dirty = true; }
+static void phone_long_press(void) {
+    PAN.longp = true; int r = PAN.row;
+    if (PAN.list == W_QLIST) { if (r >= Q.n) return; Q.v[r].sel = 1; focus_list = 1; menu_new(M_QROW); menu_add("Play", 1); menu_add("Remove from the list", 2); menu_add("Add to playlist…", 3); menu_add("Done selecting", 4); }
+    else { if (r >= VN) return; VR[r].sel = 1; focus_list = 2; menu_lmisc(); menu_add("Done selecting", 12); }
+    menu_show(PAN.x0, PAN.y0);
+    if (!sel_hint_shown) { sel_hint_shown = true; toast("Tip: close this menu and tap more songs to select them too"); }
+    dirty = true;
+}
+static void phone_tap(void) {
+    int r = PAN.row;
+    if (PAN.list == W_QLIST) {
+        if (r >= Q.n) return;
+        if (q_any_sel()) { Q.v[r].sel ^= 1; return; } /* while songs are selected, taps select */
+        q_play(r);
+    } else {
+        if (r >= VN) return;
+        if (sel_count()) { VR[r].sel = !VR[r].sel; return; }
+        play_rows(r, false); /* plays this view from the tapped song */
+    }
+}
+static void phone_tick(Uint32 now) {
+    if (PAN.on && !PAN.moved && !PAN.longp && now - PAN.t0 >= 450) phone_long_press();
+    if (fling_v != 0) {
+        float dt = (now - fling_t) / 1000.f; fling_t = now; fling_acc += fling_v * dt;
+        int d = (int)fling_acc;
+        if (d) { int *sc = pan_scroll(fling_list), nv = CLAMP(*sc + d, 0, pan_max(fling_list)); if (nv == *sc) fling_v = 0; *sc = nv; fling_acc -= d; }
+        fling_v *= powf(.08f, dt); if (fabsf(fling_v) < 2) fling_v = 0;
+        dirty = true;
+    }
+}
+/* text fields all sit in the library toolbar: tell the on-screen keyboard where, so it doesn't cover them */
+static void text_on(void) {
+    if (PHONE && win) {
+        int ww, wh; SDL_GetWindowSize(win, &ww, &wh); float k = (float)ww / (W1 * S);
+        SDL_Rect r = {(int)((lx0 + LSX) * S * k), (int)((ly0 + 20) * S * k), (int)((lw - 30) * S * k), (int)((tbh + 6) * S * k)}; SDL_SetTextInputRect(&r);
+    }
+    SDL_StartTextInput();
+}
 static void on_mouse_down(SDL_MouseButtonEvent *e) {
     mx = e->x; my = e->y; int x = e->x / S, y = e->y / S, arg; SDL_Keymod km = SDL_GetModState();
+    if (PHONE) fling_v = 0;
+    if (PHONE && MN.on) { /* menus act when the finger lifts, so a drag can scroll them */
+        if (e->x >= MN.x && e->x < MN.x + MN.w && e->y >= MN.y) {
+            MPAN.on = true; MPAN.moved = false; MPAN.y0 = e->y; MPAN.top0 = MN.top;
+            int k = (e->y - MN.y - 4) / MN.ih + MN.top; MN.hover = k >= 0 && k < MN.n && MN.id[k] >= 0 ? k : -1; dirty = true; return;
+        }
+        MN.on = false; dirty = true; return;
+    }
     if (MN.on) {
         if (e->x >= MN.x && e->x < MN.x + MN.w && e->y >= MN.y) { int k = (e->y - MN.y - 4) / MN.ih + MN.top; if (k >= MN.top && k < MN.n) { menu_activate(k); return; } }
         MN.on = false; dirty = true; return;
@@ -970,6 +1242,11 @@ static void on_mouse_down(SDL_MouseButtonEvent *e) {
         return;
     }
     if (e->button != SDL_BUTTON_LEFT) return;
+    if (PHONE && (id == W_QLIST || id == W_LROWS)) {
+        Uint32 now = SDL_GetTicks(); memset(&PAN, 0, sizeof PAN);
+        PAN.on = true; PAN.list = id; PAN.x0 = e->x; PAN.y0 = PAN.lasty = e->y; PAN.scroll0 = *pan_scroll(id); PAN.row = arg; PAN.t0 = PAN.lastt = now;
+        focus_list = id == W_QLIST ? 1 : 2; return;
+    }
     switch (id) {
     case W_VOL: case W_BAL: case W_POS: drag = id; drag_update(x, y); return;
     case W_EQB: drag = id; drag_arg = arg; drag_update(x, y); return;
@@ -986,15 +1263,33 @@ static void on_mouse_down(SDL_MouseButtonEvent *e) {
         if (e->clicks >= 2 && arg < VN) { play_rows(arg, false); return; }
         sel_click_l(arg, km); if (arg < VN && VR[arg].sel) { rdrag_src = 2; rdrag_x0 = e->x; rdrag_y0 = e->y; }
         return;
-    case W_LHEAD: if (sort_key == arg) { if (sort_dir > 0) sort_dir = -1; else { sort_key = 0; sort_dir = 1; } } else { sort_key = arg; sort_dir = 1; } build_view(); return;
+    case W_LHEAD:
+        if (compact && arg == 1) { /* title, title reversed, artist, artist reversed, back to the normal order */
+            if (sort_key == 1 && sort_dir > 0) sort_dir = -1; else if (sort_key == 1) { sort_key = 2; sort_dir = 1; }
+            else if (sort_key == 2 && sort_dir > 0) sort_dir = -1; else if (sort_key == 2) { sort_key = 0; sort_dir = 1; } else { sort_key = 1; sort_dir = 1; }
+        } else if (sort_key == arg) { if (sort_dir > 0) sort_dir = -1; else { sort_key = 0; sort_dir = 1; } } else { sort_key = arg; sort_dir = 1; }
+        build_view(); return;
     case W_SIDE: side_click(arg); return;
-    case W_SEARCH: search_focus = true; SDL_StartTextInput(); return;
+    case W_SEARCH: search_focus = true; text_on(); return;
+    case W_VIEWSEL: menu_views(); menu_show((lx0 + VSX) * S, (ly0 + 24 + tbh) * S); return;
     case W_NONE: return;
     default: pressed = id; press_arg = arg; return;
     }
 }
 static void on_mouse_up(SDL_MouseButtonEvent *e) {
     int x = e->x / S, y = e->y / S, arg; mx = e->x; my = e->y;
+    if (PHONE && MPAN.on) {
+        MPAN.on = false; dirty = true;
+        if (!MPAN.moved && MN.on && e->x >= MN.x && e->x < MN.x + MN.w && e->y >= MN.y) { int k = (e->y - MN.y - 4) / MN.ih + MN.top; if (k >= MN.top && k < MN.n && MN.id[k] >= 0) menu_activate(k); }
+        if (MN.on) MN.hover = -1;
+        return;
+    }
+    if (PHONE && PAN.on) {
+        PAN.on = false; dirty = true; if (PAN.longp) return;
+        if (!PAN.moved) phone_tap();
+        else if (SDL_GetTicks() - PAN.lastt < 90 && fabsf(PAN.vel) > 6) { fling_v = -PAN.vel; fling_list = PAN.list; fling_acc = 0; fling_t = SDL_GetTicks(); }
+        return;
+    }
     if (drag) { if (drag == W_POS && audio_loaded()) audio_seek(dragpos / 219.0 * audio_len()); if (drag == W_EQB || drag == W_VOL || drag == W_BAL) settings_save(); drag = 0; dirty = true; return; }
     if (rdrag_on) {
         rdrag_on = false; int id = hot_at(x, y, &arg); dirty = true;
@@ -1014,6 +1309,22 @@ static void on_mouse_up(SDL_MouseButtonEvent *e) {
 }
 static void on_motion(SDL_MouseMotionEvent *e) {
     mx = e->x; my = e->y;
+    if (PHONE && MPAN.on) {
+        int dy = e->y - MPAN.y0;
+        if (!MPAN.moved && abs(dy) > MN.ih / 3) MPAN.moved = true;
+        if (MPAN.moved) { int vis = menu_vis_items(); MN.top = CLAMP(MPAN.top0 - (int)lround((double)dy / MN.ih), 0, MN.n > vis ? MN.n - vis : 0); MN.hover = -1; dirty = true; }
+        return;
+    }
+    if (PHONE && PAN.on) {
+        Uint32 now = SDL_GetTicks(); int dy = e->y - PAN.y0, rp = RH * S;
+        if (!PAN.moved && !PAN.longp && (abs(dy) > rp / 3 || abs(e->x - PAN.x0) > rp / 2)) PAN.moved = true;
+        if (PAN.moved && !PAN.longp) {
+            *pan_scroll(PAN.list) = CLAMP(PAN.scroll0 - (int)lround((double)dy / rp), 0, pan_max(PAN.list));
+            if (now > PAN.lastt) { float v = (float)(e->y - PAN.lasty) / rp / ((now - PAN.lastt) / 1000.f); PAN.vel = PAN.vel * .4f + v * .6f; }
+            PAN.lasty = e->y; PAN.lastt = now; dirty = true;
+        }
+        return;
+    }
     if (drag) drag_update(e->x / S, e->y / S);
     if (rdrag_src && !rdrag_on && (abs(e->x - rdrag_x0) > 4 * S || abs(e->y - rdrag_y0) > 4 * S)) rdrag_on = true;
     if (rdrag_on) dirty = true;
@@ -1025,7 +1336,7 @@ static void on_wheel(SDL_MouseWheelEvent *e) {
     if (MN.on) { MN.top = CLAMP(MN.top + d, 0, MN.n > menu_vis_items() ? MN.n - menu_vis_items() : 0); dirty = true; return; }
     int id = hot_at(x, y, &arg);
     if (id == W_QLIST || id == W_QSCROLL) qscroll = CLAMP(qscroll + d * 3, 0, Q.n > q_rows() ? Q.n - q_rows() : 0);
-    else if (id == W_LROWS || id == W_LSCROLL || (showlib && x >= MW + LTX)) vscroll = CLAMP(vscroll + d * 3, 0, VN > lib_rows() ? VN - lib_rows() : 0);
+    else if (id == W_LROWS || id == W_LSCROLL || (showlib && x >= lx0 + ltx && y >= ly0)) vscroll = CLAMP(vscroll + d * 3, 0, VN > lib_rows() ? VN - lib_rows() : 0);
     else if (x < MW && y < MH) set_vol(ST.vol - d * 4);
     dirty = true;
 }
@@ -1067,6 +1378,11 @@ void app_media_cmd(int cmd, double a, const char *s) {
     case MK_LOOP: ST.repeat = CLAMP((int)a, 0, 2); settings_save(); break;
     case MK_RAISE: SDL_RestoreWindow(win); SDL_RaiseWindow(win); break;
     case MK_QUIT: quit = true; break;
+    case MK_RESCAN: /* Android: storage permission just granted */
+        if (!ST.music[0] || !is_dir(ST.music)) { char d[MAXP]; snprintf(d, sizeof d, "%s/Music", storage_root()); snprintf(ST.music, sizeof ST.music, "%s", is_dir(d) ? d : storage_root()); settings_save(); }
+        if (lib_scanning) rescan_pending = true; else lib_start_scan(ST.music);
+        if (!Q.n) { load_saved_queue(); if (Q.n) q_open(CLAMP(ST.qpos, 0, Q.n - 1)); set_marquee(); }
+        skins_scan(); break;
     case MK_OPEN:
         if (s && !strncmp(s, "file://", 7)) {
             char p[MAXP]; int k = 0; const char *u = s + 7; if (!strncmp(u, "localhost/", 10)) u += 9;
@@ -1097,6 +1413,15 @@ static bool media_key(SDL_KeyboardEvent *e) {
 }
 static void on_key(SDL_KeyboardEvent *e) {
     int k = e->keysym.sym; SDL_Keymod m = e->keysym.mod; bool ctrl = m & KMOD_CTRL, shift = m & KMOD_SHIFT; dirty = true;
+    if (k == SDLK_AC_BACK) { /* Android back: close what's open, step back to the playlist, then go to the home screen (the music keeps playing) */
+        if (MN.on) MN.on = false;
+        else if (ED.on) finish_edit(false);
+        else if (search_focus) { search_focus = false; SDL_StopTextInput(); }
+        else if (q_any_sel() || sel_count()) clear_sel();
+        else if (PHONE && showlib) show_page(false);
+        else SDL_MinimizeWindow(win);
+        return;
+    }
     if (media_key(e)) return;
     if (MN.on) { if (k == SDLK_ESCAPE) MN.on = false; else if (k == SDLK_DOWN || k == SDLK_UP) { int h = MN.hover < 0 ? (k == SDLK_DOWN ? MN.n - 1 : 0) : MN.hover, h0 = h; do h = (h + (k == SDLK_DOWN ? 1 : -1) + MN.n) % MN.n; while (MN.id[h] < 0 && h != h0); MN.hover = h; int vis = menu_vis_items(); if (h < MN.top) MN.top = h; if (h >= MN.top + vis) MN.top = h - vis + 1; } else if (k == SDLK_RETURN) menu_activate(MN.hover); return; }
     if (ED.on) { if (k == SDLK_RETURN || k == SDLK_KP_ENTER) finish_edit(true); else if (k == SDLK_ESCAPE) finish_edit(false); else if (k == SDLK_BACKSPACE && ED.fresh) { ED.buf[0] = 0; ED.fresh = false; } else if (k == SDLK_BACKSPACE) { int l = strlen(ED.buf); while (l > 0 && (ED.buf[l - 1] & 0xC0) == 0x80) l--; if (l > 0) ED.buf[l - 1] = 0; } return; }
@@ -1109,7 +1434,7 @@ static void on_key(SDL_KeyboardEvent *e) {
     if (ctrl && (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS)) { set_scale(S + 1); return; }
     if (ctrl && (k == SDLK_MINUS || k == SDLK_KP_MINUS)) { set_scale(S - 1); return; }
     if (ctrl && k == SDLK_a) { if (focus_list == 1) for (int i = 0; i < Q.n; i++) Q.v[i].sel = 1; else for (int i = 0; i < VN; i++) VR[i].sel = 1; return; }
-    if (ctrl && k == SDLK_f) { search_focus = true; ST.show_lib = 1; layout(); SDL_StartTextInput(); return; }
+    if (ctrl && k == SDLK_f) { search_focus = true; ST.show_lib = 1; layout(); text_on(); return; }
     if (ctrl && k == SDLK_l) { choose_folder(); return; }
     if (ctrl && k == SDLK_q) { quit = true; return; }
     switch (k) {
@@ -1120,7 +1445,7 @@ static void on_key(SDL_KeyboardEvent *e) {
     case SDLK_s: button_action(B_SHUF, 0); break; case SDLK_r: button_action(B_REP, 0); break;
     case SDLK_m: toggle(&ST.mini); break;
     case SDLK_p: ST.look = !ST.look; set_look(); settings_save(); toast(ST.look ? "Smooth look (P switches back to pixel)" : "Pixel look (P switches back to smooth)"); break;
-    case SDLK_SLASH: search_focus = true; ST.show_lib = 1; layout(); SDL_StartTextInput(); break;
+    case SDLK_SLASH: search_focus = true; ST.show_lib = 1; layout(); text_on(); break;
     case SDLK_LEFT: case SDLK_RIGHT: if (audio_loaded()) audio_seek(audio_pos() + (k == SDLK_RIGHT ? 5 : -5)); break;
     case SDLK_PLUS: case SDLK_EQUALS: case SDLK_KP_PLUS: set_vol(ST.vol + 5); break;
     case SDLK_MINUS: case SDLK_KP_MINUS: set_vol(ST.vol - 5); break;
@@ -1135,6 +1460,7 @@ static void on_key(SDL_KeyboardEvent *e) {
     }
 }
 static void on_text(const char *t) {
+    ime_comp[0] = 0;
     if (ED.on) { if (ED.fresh) { ED.buf[0] = 0; ED.fresh = false; } if (strlen(ED.buf) + strlen(t) < sizeof ED.buf - 1) strcat(ED.buf, t); dirty = true; }
     else if (search_focus) { if (strlen(search) + strlen(t) < sizeof search - 1) strcat(search, t); build_view(); }
 }
@@ -1165,10 +1491,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--look") && i + 1 < argc) lookarg = argv[++i];
         else if (!strcmp(argv[i], "--no-key-grab")) nomk = true;
         else if (!strcmp(argv[i], "--new-instance")) newinst = true;
+        else if (!strcmp(argv[i], "--phone") && i + 1 < argc) { PHONE = 1; sscanf(argv[++i], "%dx%d", &phone_w, &phone_h); if (phone_w < 200 || phone_h < 300) { phone_w = 1080; phone_h = 2340; } }
         else if (!strcmp(argv[i], "--version")) { printf("LMPlayer %s\n", RP_VERSION); return 0; }
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) { printf("Usage: lmplayer [files or folders...]\nLMPlayer %s: a tiny skinnable music player.\nKeys: Z X C V B transport, L add files, Ctrl+L music folder, T next skin, P pixel/smooth look, Ctrl+F search, M mini mode, Ctrl +/- size, F1 help.\nMedia keys (play/pause, next, previous, stop, Fn combos, headset buttons) work through MPRIS even when the window is in the background.\nOptions: --look pixel|smooth, --skin NAME, --scale 1-4, --no-key-grab (leave the media keys to the desktop), --version\n", RP_VERSION); return 0; }
         else { files = xrealloc(files, (nfiles + 1) * sizeof(char *)); files[nfiles++] = argv[i]; }
     }
+#ifdef __ANDROID__
+    PHONE = 1; newinst = true;
+#endif
     if (!shot && !newinst) {
         int r = mkeys_other_instance(files, nfiles);
         if (r == 1) return 0; /* the open LMPlayer took the files and came to the front */
@@ -1176,32 +1506,56 @@ int main(int argc, char **argv) {
     char **skinfiles = NULL; int nskinfiles = 0; /* skins passed on the command line (double-click on a .wsz) */
     for (int i = 0; i < nfiles; i++) if (is_skin_name(files[i]) && !is_dir(files[i])) { skinfiles = xrealloc(skinfiles, (nskinfiles + 1) * sizeof(char *)); skinfiles[nskinfiles++] = files[i]; memmove(files + i, files + i + 1, (nfiles - i - 1) * sizeof(char *)); nfiles--; i--; }
     int sc = ST.scale; settings_load(); if (sc) ST.scale = sc;
+    if (PHONE) { RH = 22; ST.mini = 0; }
     if (lookarg) ST.look = strcmp(lookarg, "pixel") != 0;
+#ifdef M_MMAP_THRESHOLD
     mallopt(M_MMAP_THRESHOLD, 256 * 1024);
+#endif
     srand((unsigned)SDL_GetPerformanceCounter());
     SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
     SDL_SetHint("SDL_VIDEO_X11_WMCLASS", "lmplayer"); SDL_SetHint(SDL_HINT_APP_NAME, "LMPlayer");
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
     SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0"); /* plain shared-memory framebuffer: no GPU driver loaded, far less RAM */
+    if (PHONE) {
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");      /* smooth scaling of the frame to the screen */
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait");
+        SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");  /* back comes to us as SDLK_AC_BACK */
+        SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");    /* keep running in the background: the next song has to start */
+        SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
+#ifndef __ANDROID__
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
+#endif
+    }
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) { fprintf(stderr, "lmplayer: %s\n", SDL_GetError()); return 1; }
     DLG_EVENT = SDL_RegisterEvents(1);
+#ifdef __ANDROID__
+    android_map_pack();
+#endif
     ttf_init(); skins_scan();
     if (skinarg) { for (int i = 0; i < NSK; i++) { char n[256]; skin_name(SKN[i], n, sizeof n); if (!strcasecmp(n, skinarg)) snprintf(ST.skin, sizeof ST.skin, "%s", SKN[i]); } }
-    if (ST.scale >= 1 && ST.scale <= 4) S = ST.scale;
-    else { SDL_DisplayMode dm; S = (SDL_GetDesktopDisplayMode(0, &dm) == 0 && dm.w >= 1600 && dm.h >= 1000) ? 2 : 1; }
     vismode = ST.vismode % 4;
-    set_look();
-    win = SDL_CreateWindow("LMPlayer", ST.x >= 0 ? ST.x : (int)SDL_WINDOWPOS_CENTERED, ST.y >= 0 ? ST.y : (int)SDL_WINDOWPOS_CENTERED, W1 * S, H1 * S, SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI);
-    if (!win) { fprintf(stderr, "lmplayer: %s\n", SDL_GetError()); return 1; }
-    SDL_Surface *ic = make_icon(); SDL_SetWindowIcon(win, ic); SDL_FreeSurface(ic);
-    SDL_SetWindowHitTest(win, hit, NULL);
-    if (ST.ontop) SDL_SetWindowAlwaysOnTop(win, SDL_TRUE);
+    if (PHONE) { /* one window covering the screen; the frame is scaled to it by the renderer */
+        win = SDL_CreateWindow("LMPlayer", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, phone_w, phone_h, SDL_WINDOW_RESIZABLE);
+        if (!win) { fprintf(stderr, "lmplayer: %s\n", SDL_GetError()); return 1; }
+        ren = SDL_CreateRenderer(win, -1, 0); if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+        if (!ren) { fprintf(stderr, "lmplayer: %s\n", SDL_GetError()); return 1; }
+        set_look();
+    } else {
+        if (ST.scale >= 1 && ST.scale <= 4) S = ST.scale;
+        else { SDL_DisplayMode dm; S = (SDL_GetDesktopDisplayMode(0, &dm) == 0 && dm.w >= 1600 && dm.h >= 1000) ? 2 : 1; }
+        set_look();
+        win = SDL_CreateWindow("LMPlayer", ST.x >= 0 ? ST.x : (int)SDL_WINDOWPOS_CENTERED, ST.y >= 0 ? ST.y : (int)SDL_WINDOWPOS_CENTERED, W1 * S, H1 * S, SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI);
+        if (!win) { fprintf(stderr, "lmplayer: %s\n", SDL_GetError()); return 1; }
+        SDL_Surface *ic = make_icon(); SDL_SetWindowIcon(win, ic); SDL_FreeSurface(ic);
+        SDL_SetWindowHitTest(win, hit, NULL);
+        if (ST.ontop) SDL_SetWindowAlwaysOnTop(win, SDL_TRUE);
+    }
     SDL_StopTextInput();
     audio_init(); audio_set_volume(ST.vol); audio_set_balance(ST.bal); audio_set_eq(ST.eq_on, ST.pre, ST.eq);
     lib_init(); pls_load_all(); rebuild_folders();
     if (libarg) { snprintf(ST.music, sizeof ST.music, "%s", libarg); }
     if (ST.music[0] && is_dir(ST.music)) lib_start_scan(ST.music);
-    { char p[MAXP]; snprintf(p, sizeof p, "%s/queue.m3u8", cfg_dir()); TrackList t = {0}; m3u_load(p, &t); for (int i = 0; i < t.n; i++) if (file_exists(t.v[i].path)) { meta_from_lib(&t.v[i]); tl_push(&Q, track_dup(&t.v[i])); } tl_clear(&t); }
+    load_saved_queue();
     if (nfiles) { tl_clear(&Q); int first = Q.n; for (int i = 0; i < nfiles; i++) { char rp[MAXP]; const char *p = realpath(files[i], rp) ? rp : files[i]; if (is_dir(p)) { TrackList t = {0}; collect_audio(p, &t, 0); for (int k = 0; k < t.n; k++) q_add_path(t.v[k].path, -1); tl_clear(&t); } else q_add_path(p, -1); } if (Q.n > first) { q_open(first); want_play = true; } }
     else if (Q.n) q_open(CLAMP(ST.qpos, 0, Q.n - 1));
     set_marquee(); build_view();
@@ -1211,8 +1565,9 @@ int main(int argc, char **argv) {
     Uint32 last = 0; int frames = 0;
     while (!quit) {
         SDL_Event e;
-        bool anim = audio_playing() || lib_scanning || SDL_GetTicks() < toast_until || ED.on || search_focus || (marq_w > 154) || shot;
-        if (SDL_WaitEventTimeout(&e, anim ? 33 : 500)) {
+        bool anim = audio_playing() || lib_scanning || SDL_GetTicks() < toast_until || ED.on || search_focus || (marq_w > 154) || shot || PAN.on || fling_v != 0;
+        if (in_bg) anim = false; /* nothing to draw: just wake up now and then for the end of the song */
+        if (SDL_WaitEventTimeout(&e, anim ? 33 : in_bg ? (audio_playing() ? 250 : 1000) : 500)) {
             do {
                 switch (e.type) {
                 case SDL_QUIT: quit = true; break;
@@ -1222,14 +1577,22 @@ int main(int argc, char **argv) {
                 case SDL_MOUSEWHEEL: on_wheel(&e.wheel); break;
                 case SDL_KEYDOWN: on_key(&e.key); break;
                 case SDL_TEXTINPUT: on_text(e.text.text); break;
+                case SDL_TEXTEDITING: snprintf(ime_comp, sizeof ime_comp, "%s", e.edit.text); dirty = true; break;
+                case SDL_APP_WILLENTERBACKGROUND: case SDL_APP_DIDENTERBACKGROUND: /* Android may close a background app without warning: save now */
+                    if (!in_bg) { in_bg = true; ST.qpos = qcur < 0 ? 0 : qcur; settings_save(); q_save(); } break;
+                case SDL_APP_WILLENTERFOREGROUND: case SDL_APP_DIDENTERFOREGROUND: in_bg = false; dirty = true; break;
+                case SDL_APP_TERMINATING: ST.qpos = qcur < 0 ? 0 : qcur; settings_save(); q_save(); break;
+                case SDL_RENDER_TARGETS_RESET: case SDL_RENDER_DEVICE_RESET: if (tex) { SDL_DestroyTexture(tex); tex = NULL; } layout(); break;
                 case SDL_DROPBEGIN: break;
                 case SDL_DROPFILE: { char *p = e.drop.file; add_drops(&p, 1); SDL_free(p); break; }
-                case SDL_WINDOWEVENT: dirty = true; break;
+                case SDL_WINDOWEVENT:
+                    if (PHONE && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED)) set_look();
+                    dirty = true; break;
                 default:
                     if (e.type == MK_EVENT) { if (e.user.code == 1) mkeys_poll(true); else app_media_cmd((int)(intptr_t)e.user.data1, (double)(intptr_t)e.user.data2, NULL); }
                     else if (e.type == DLG_EVENT) {
                         dlg_busy = false; char *out = e.user.data1; bool have = e.user.data2 != NULL;
-                        if (!have) { if (e.user.code == 1) { ED.on = true; ED.fresh = true; ED.purpose = E_PATH; snprintf(ED.buf, sizeof ED.buf, "%s", ST.music[0] ? ST.music : "~/Music"); ST.show_lib = 1; layout(); SDL_StartTextInput(); toast("Type your music folder path and press Enter (or drop the folder here)"); } else if (e.user.code == 3) toast("Drop the .wsz file onto the player window to add it"); else toast("Drop music files onto the window to add them"); }
+                        if (!have) { if (e.user.code == 1) { ED.on = true; ED.fresh = true; ED.purpose = E_PATH; snprintf(ED.buf, sizeof ED.buf, "%s", ST.music[0] ? ST.music : "~/Music"); ST.show_lib = 1; layout(); text_on(); toast("Type your music folder path and press Enter (or drop the folder here)"); } else if (e.user.code == 3) toast("Drop the .wsz file onto the player window to add it"); else toast("Drop music files onto the window to add them"); }
                         else if (out && *out) {
                             if (e.user.code == 1) { out[strcspn(out, "\r\n")] = 0; set_music_folder(out); }
                             else { char **ps = NULL; int n = 0; for (char *t = strtok(out, "\n"); t; t = strtok(NULL, "\n")) { ps = xrealloc(ps, (n + 1) * sizeof(char *)); ps[n++] = t; } add_drops(ps, n); free(ps); }
@@ -1241,19 +1604,28 @@ int main(int argc, char **argv) {
         }
         mkeys_poll(false); mkeys_update();
         if (audio_take_ended()) { if (ST.repeat == 2) { audio_seek(0); audio_play(); } else do_next(false); }
+        if (rescan_pending && !lib_scanning) { rescan_pending = false; lib_start_scan(ST.music); }
         if (lib_poll()) { rebuild_folders(); build_view(); if (viewpl >= 0 && viewpl < NPLS) { set_view(V_PL, viewpl, NULL); viewpl = -1; } char b[64]; snprintf(b, sizeof b, "%d", LIB.n); toast("Library ready: %s songs", b); }
         Uint32 now = SDL_GetTicks();
-        if (audio_playing() || bars[0] > 0 || peaks[0] > 0) { update_vis(); dirty = true; }
+        if (PHONE) phone_tick(now);
+        if (!in_bg && (audio_playing() || bars[0] > 0 || peaks[0] > 0)) { update_vis(); dirty = true; }
         if (marq_w > 154 && now - marq_t > 220) { char b[1100]; snprintf(b, sizeof b, "%s  ***  ", marq); marq_off = (marq_off + 5) % skin_text_w(b); marq_t = now; dirty = true; }
         if (anim && now - last >= 30) dirty = true;
         if (dirty) { render(); dirty = false; last = now; frames++; }
         if (shot && frames >= shot_frames && !lib_scanning) {
             if (viewpl >= 0 && viewpl < NPLS) { set_view(V_PL, viewpl, NULL); viewpl = -1; render(); }
-            SDL_SaveBMP(SDL_GetWindowSurface(win), shot); quit = true;
+            SDL_SaveBMP(PHONE ? fb : SDL_GetWindowSurface(win), shot); quit = true;
         }
     }
     if (mem) printf("RSS %ld KB\n", rss_kb());
-    SDL_GetWindowPosition(win, &ST.x, &ST.y); ST.qpos = qcur < 0 ? 0 : qcur; settings_save(); q_save();
-    mkeys_shutdown(); audio_shutdown(); SDL_DestroyWindow(win); SDL_Quit();
+    if (!PHONE) SDL_GetWindowPosition(win, &ST.x, &ST.y);
+    ST.qpos = qcur < 0 ? 0 : qcur; settings_save(); q_save();
+    mkeys_shutdown(); audio_shutdown();
+    if (tex) SDL_DestroyTexture(tex);
+    if (ren) SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win); SDL_Quit();
+#ifdef __ANDROID__
+    exit(0); /* the library stays loaded between launches: a fresh process gives every static a fresh start */
+#endif
     return 0;
 }
